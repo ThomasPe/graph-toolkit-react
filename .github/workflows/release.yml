@@ -16,18 +16,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24.x
           cache: npm
           registry-url: https://registry.npmjs.org
 
+      # Pinned so the job that publishes with an OIDC token does not run whatever npm
+      # release happens to be newest. Trusted Publishing needs npm 11.5.1 or later.
       - name: Update npm
         run: |
-          npm install -g npm@latest
+          npm install -g npm@12.2.3
           npm -v
 
       - name: Install dependencies
@@ -79,7 +81,7 @@ jobs:
           echo "::notice::If publish fails, verify npm Trusted Publisher mapping: owner=ThomasPe, repo=graph-toolkit-react, workflow=.github/workflows/release.yml, branch=main."
 
       - name: Create release PR or publish
-        uses: changesets/action@v1
+        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         with:
           title: 'chore: release packages'
           commit: 'chore: release packages'
