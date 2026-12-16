@@ -5,7 +5,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Presence, User } from '@microsoft/microsoft-graph-types';
 import { useGraphClient } from './useGraphClient';
-import { useProvider, useProviderState } from '../providers/ProviderContext';
+import {
+  usePersonCacheOptions,
+  useProvider,
+  useProviderAccountId,
+  useProviderState,
+} from '../providers/ProviderContext';
 import {
   isPeopleSearchProvider,
   isPersonDataProvider,
@@ -15,7 +20,8 @@ import type {
   PeopleSortDirection,
   PeopleSortField,
 } from '../components/People/People.types';
-import { encodeGraphPathSegment, photoResponseToDataUrl } from '../utils/graph';
+import { encodeGraphPathSegment } from '../utils/graph';
+import { loadPerson, mapWithConcurrency } from '../utils/personLoader';
 
 const DEFAULT_PEOPLE_SELECT_FIELDS = [
   'id',
@@ -27,6 +33,11 @@ const DEFAULT_PEOPLE_SELECT_FIELDS = [
 ] as const;
 const DEFAULT_PEOPLE_SELECT_FIELD_SET = new Set<string>(DEFAULT_PEOPLE_SELECT_FIELDS);
 const DEFAULT_MAX_PEOPLE = 10;
+/** Largest page size Microsoft Graph accepts for `$top` on user collections. */
+const MAX_GRAPH_PAGE_SIZE = 999;
+/** How many people have their photo or presence loaded at the same time. */
+const PERSON_LOAD_CONCURRENCY = 6;
+const PLACEHOLDER_ID_PREFIX = 'unknown-user';
 const VALID_SELECT_FIELD_PATTERN = /^[a-zA-Z0-9_./]+$/;
 const DEFAULT_SORT_DIRECTION: PeopleSortDirection = 'asc';
 
@@ -88,8 +99,16 @@ export interface UsePeopleListResult {
   error: Error | null;
 }
 
-const mapGraphUser = (user: User): PeoplePerson => ({
-  id: user.id ?? user.userPrincipalName ?? user.mail ?? 'unknown-user',
+/**
+ * Map a Graph user to a person entry.
+ *
+ * @param user - The Graph user
+ * @param index - Position in the list, used to keep placeholder IDs unique when Graph
+ * returns no identifier for a user
+ * @returns The person entry
+ */
+const mapGraphUser = (user: User, index = 0): PeoplePerson => ({
+  id: user.id ?? user.userPrincipalName ?? user.mail ?? `${PLACEHOLDER_ID_PREFIX}-${index}`,
   givenName: user.givenName ?? null,
   surname: user.surname ?? null,
   displayName: user.displayName ?? null,
@@ -111,8 +130,26 @@ const mergePresence = (person: PeoplePerson, presence: Presence | null): PeopleP
  * @param person - Person data originating from Graph or already enriched with a Graph ID
  * @returns A Graph identifier, preferring `id` over UPN/mail
  */
-const resolveIdentifier = (person: Pick<PeoplePerson, 'id' | 'userPrincipalName' | 'mail'>): string | undefined =>
-  person.id ?? person.userPrincipalName ?? person.mail ?? undefined;
+const resolveIdentifier = (person: Pick<PeoplePerson, 'id' | 'userPrincipalName' | 'mail'>): string | undefined => {
+  const identifier = person.id ?? person.userPrincipalName ?? person.mail ?? undefined;
+
+  // A placeholder ID does not exist in Graph, so there is nothing to look up for it
+  return identifier?.startsWith(PLACEHOLDER_ID_PREFIX) ? undefined : identifier;
+};
+
+/**
+ * Turn the requested list size into a value Graph accepts for `$top`.
+ *
+ * @param maxPeople - Requested maximum, which may be missing, fractional or out of range
+ * @returns A whole number between 1 and the Graph page-size limit
+ */
+const resolveMaxPeople = (maxPeople?: number): number => {
+  if (typeof maxPeople !== 'number' || !Number.isFinite(maxPeople)) {
+    return DEFAULT_MAX_PEOPLE;
+  }
+
+  return Math.min(MAX_GRAPH_PAGE_SIZE, Math.max(1, Math.floor(maxPeople)));
+};
 
 const uniqueNonEmpty = (values?: string[]): string[] =>
   Array.from(new Set((values ?? []).map(value => value.trim()).filter(Boolean)));
@@ -197,6 +234,8 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
   const graphClient = useGraphClient();
   const provider = useProvider();
   const providerState = useProviderState();
+  const accountId = useProviderAccountId();
+  const personCacheOptions = usePersonCacheOptions();
   const directPeopleKey = JSON.stringify(options?.people ?? null);
   const userIdsKey = JSON.stringify(uniqueNonEmpty(options?.userIds));
   const customSelectFieldsKey = JSON.stringify(
@@ -220,7 +259,7 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
   );
   const providerSelectFields = useMemo(() => getProviderSelectFields(selectFields), [selectFields]);
   const groupId = useMemo(() => options?.groupId?.trim(), [options?.groupId]);
-  const maxPeople = options?.maxPeople ?? DEFAULT_MAX_PEOPLE;
+  const maxPeople = resolveMaxPeople(options?.maxPeople);
   const showPresence = options?.showPresence ?? false;
   const sortBy = options?.sortBy;
   const sortDirection = options?.sortDirection ?? DEFAULT_SORT_DIRECTION;
@@ -259,88 +298,95 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
         return null;
       }
 
-      const isCurrentUserQuery = identifier.toLowerCase() === 'me';
-      const user = (await graphClient
-        .api(isCurrentUserQuery ? '/me' : `/users/${encodeGraphPathSegment(identifier)}`)
-        .select(selectFields.join(','))
-        .get()) as User;
+      const loaded = await loadPerson({
+        graphClient,
+        provider,
+        accountId,
+        identifier,
+        cacheOptions: personCacheOptions,
+        selectFields,
+        fetchPresence: showPresence,
+        fetchPhoto: true,
+      });
 
-      let presence: Presence | null = null;
-      let photoUrl: string | null = null;
-
-      if (showPresence && user.id) {
-        try {
-          presence = (await graphClient
-            .api(
-              isCurrentUserQuery
-                ? '/me/presence'
-                : `/users/${encodeGraphPathSegment(user.id)}/presence`
-            )
-            .get()) as Presence;
-        } catch {
-          presence = null;
-        }
-      }
-
-      if (user.id) {
-        try {
-          const photoResponse = await graphClient
-            .api(
-              isCurrentUserQuery
-                ? '/me/photo/$value'
-                : `/users/${encodeGraphPathSegment(user.id)}/photo/$value`
-            )
-            .get();
-          photoUrl = await photoResponseToDataUrl(photoResponse);
-        } catch {
-          photoUrl = null;
-        }
+      if (!loaded.user) {
+        return null;
       }
 
       return {
-        ...mapGraphUser(user),
-        photoUrl,
-        presenceActivity: presence?.activity ?? null,
-        presenceAvailability: presence?.availability ?? null,
+        ...mapGraphUser(loaded.user),
+        photoUrl: loaded.photoUrl,
+        presenceActivity: loaded.presence?.activity ?? null,
+        presenceAvailability: loaded.presence?.availability ?? null,
       };
     };
 
-    const enrichResolvedPeople = async (
-      people: PeoplePerson[],
-      resolvePersonIdentifier = resolveIdentifier
-    ): Promise<PeoplePerson[]> => {
-      const enriched = await Promise.all(
-        people.map(async person => {
-          const identifier = resolvePersonIdentifier(person);
+    /**
+     * Load only what a person from a list response is still missing. The profile came
+     * with the list, so it is not requested again.
+     */
+    const loadMissingDetails = async (
+      identifier: string,
+      fetchPresence: boolean,
+      fetchPhoto: boolean
+    ): Promise<Pick<PeoplePerson, 'photoUrl' | 'presenceActivity' | 'presenceAvailability'> | null> => {
+      if (isPersonDataProvider(provider)) {
+        return loadPersonByIdentifier(identifier);
+      }
 
-          if (!identifier) {
-            return showPresence ? mergePresence(person, null) : person;
-          }
+      if (providerState !== 'SignedIn' || !graphClient) {
+        return null;
+      }
 
-          const shouldFetchPresence = showPresence && !person.presenceAvailability && !person.presenceActivity;
-          const shouldFetchPhoto = !person.photoUrl;
+      const loaded = await loadPerson({
+        graphClient,
+        provider,
+        accountId,
+        identifier,
+        cacheOptions: personCacheOptions,
+        fetchUser: false,
+        fetchPresence,
+        fetchPhoto,
+      });
 
-          if (!shouldFetchPresence && !shouldFetchPhoto) {
+      return {
+        photoUrl: loaded.photoUrl,
+        presenceActivity: loaded.presence?.activity ?? null,
+        presenceAvailability: loaded.presence?.availability ?? null,
+      };
+    };
+
+    const enrichResolvedPeople = async (people: PeoplePerson[]): Promise<PeoplePerson[]> => {
+      const enriched = await mapWithConcurrency(people, PERSON_LOAD_CONCURRENCY, async person => {
+        const identifier = resolveIdentifier(person);
+
+        if (!identifier) {
+          return showPresence ? mergePresence(person, null) : person;
+        }
+
+        const shouldFetchPresence = showPresence && !person.presenceAvailability && !person.presenceActivity;
+        const shouldFetchPhoto = !person.photoUrl;
+
+        if (!shouldFetchPresence && !shouldFetchPhoto) {
+          return person;
+        }
+
+        try {
+          const loaded = await loadMissingDetails(identifier, shouldFetchPresence, shouldFetchPhoto);
+          if (!loaded) {
             return person;
           }
 
-          try {
-            const loaded = await loadPersonByIdentifier(identifier);
-            if (!loaded) {
-              return person;
-            }
-
-            return {
-              ...person,
-              photoUrl: person.photoUrl ?? loaded.photoUrl,
-              presenceActivity: person.presenceActivity ?? loaded.presenceActivity,
-              presenceAvailability: person.presenceAvailability ?? loaded.presenceAvailability,
-            };
-          } catch {
-            return person;
-          }
-        })
-      );
+          return {
+            ...person,
+            photoUrl: person.photoUrl ?? loaded.photoUrl,
+            presenceActivity: person.presenceActivity ?? loaded.presenceActivity,
+            presenceAvailability: person.presenceAvailability ?? loaded.presenceAvailability,
+          };
+        } catch {
+          return person;
+        }
+      });
 
       return enriched.filter((person): person is PeoplePerson => Boolean(person.id));
     };
@@ -358,12 +404,35 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
       }
 
       if (userIds.length > 0) {
-        const results = await Promise.allSettled(userIds.map(identifier => loadPersonByIdentifier(identifier)));
-        const nextPeople = results
-          .flatMap(result => (result.status === 'fulfilled' && result.value ? [result.value] : []));
+        const results = await mapWithConcurrency(
+          userIds,
+          PERSON_LOAD_CONCURRENCY,
+          async (identifier): Promise<{ person: PeoplePerson | null; error?: unknown }> => {
+            try {
+              return { person: await loadPersonByIdentifier(identifier) };
+            } catch (error) {
+              return { person: null, error };
+            }
+          }
+        );
+        const nextPeople = results.flatMap(result => (result.person ? [result.person] : []));
+        const failures = results.filter(result => result.error !== undefined);
+
+        for (const failure of failures) {
+          console.warn('Failed to load person:', failure.error);
+        }
+
+        // People that could be loaded are still shown. The error is only reported when
+        // nobody could be loaded, so a total failure is not mistaken for an empty list.
+        const error =
+          nextPeople.length === 0 && failures.length > 0
+            ? failures[0].error instanceof Error
+              ? failures[0].error
+              : new Error('Failed to load people.')
+            : null;
 
         if (!cancelled) {
-          setState({ people: sortPeople(nextPeople, sortBy, sortDirection), loading: false, error: null });
+          setState({ people: sortPeople(nextPeople, sortBy, sortDirection), loading: false, error });
         }
         return;
       }
@@ -385,7 +454,7 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
               .select(selectFields.join(','))
               .top(maxPeople)
               .get()) as { value?: User[] };
-            nextPeople = (response.value ?? []).map(mapGraphUser);
+            nextPeople = (response.value ?? []).map((user, index) => mapGraphUser(user, index));
           }
         } else if (isPeopleSearchProvider(provider)) {
           nextPeople = (await provider.searchPeople('', maxPeople)).map(person => ({
@@ -399,7 +468,7 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
             .select(selectFields.join(','))
             .top(maxPeople)
             .get()) as { value?: User[] };
-          nextPeople = (response.value ?? []).map(mapGraphUser);
+          nextPeople = (response.value ?? []).map((user, index) => mapGraphUser(user, index));
         }
 
         if (showPresence || nextPeople.some(person => !person.photoUrl)) {
@@ -422,11 +491,13 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
       cancelled = true;
     };
   }, [
+    accountId,
     directPeople,
     directPeopleKey,
     graphClient,
     groupId,
     maxPeople,
+    personCacheOptions,
     provider,
     providerSelectFields,
     providerState,

@@ -10,7 +10,13 @@ export interface ExchangeForGraphTokenParams {
 
 export interface ExchangedGraphToken {
   accessToken: string;
-  expiresAt?: number | Date;
+  /**
+   * When the token expires: a `Date`, an epoch timestamp in milliseconds or seconds, or
+   * a date string (for example ISO 8601). When omitted or unreadable, the expiry is read
+   * from the token itself if it is a JWT, and otherwise the token is only reused for a
+   * short time.
+   */
+  expiresAt?: number | string | Date | null;
 }
 
 export interface TeamsHostedProviderOptions {
@@ -51,10 +57,74 @@ export interface CreateBackendTokenExchangeOptions {
 
 interface CachedToken {
   accessToken: string;
-  expiresAtMs?: number;
+  expiresAtMs: number;
 }
 
 const DEFAULT_REFRESH_SKEW_MS = 60_000;
+/** How long a token is reused when its expiry cannot be determined at all. */
+const UNKNOWN_EXPIRY_TOKEN_LIFETIME_MS = 5 * 60_000;
+/** Numeric timestamps below this are epoch seconds (as milliseconds they would be in 1973). */
+const EPOCH_SECONDS_THRESHOLD = 100_000_000_000;
+
+/**
+ * Convert the expiry reported by a token exchange into epoch milliseconds.
+ *
+ * @param expiresAt - A `Date`, epoch milliseconds or seconds, or a date string
+ * @returns Epoch milliseconds, or `undefined` when the value cannot be interpreted
+ */
+const toEpochMs = (expiresAt: unknown): number | undefined => {
+  if (expiresAt instanceof Date) {
+    const time = expiresAt.getTime();
+    return Number.isFinite(time) ? time : undefined;
+  }
+
+  if (typeof expiresAt === 'string') {
+    const trimmed = expiresAt.trim();
+    if (!trimmed) {
+      return undefined;
+    }
+
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      return toEpochMs(numeric);
+    }
+
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
+  if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > 0) {
+    return expiresAt < EPOCH_SECONDS_THRESHOLD ? expiresAt * 1000 : expiresAt;
+  }
+
+  return undefined;
+};
+
+/**
+ * Read the `exp` claim of a JWT access token without validating it.
+ *
+ * @param accessToken - The access token, which may be opaque
+ * @returns The expiry in epoch milliseconds, or `undefined` when the token is not a readable JWT
+ */
+const readJwtExpiryMs = (accessToken: string): number | undefined => {
+  const segments = accessToken.split('.');
+  if (segments.length !== 3 || typeof atob !== 'function') {
+    return undefined;
+  }
+
+  try {
+    const base64 = segments[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))) as {
+      exp?: unknown;
+    };
+
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 0
+      ? payload.exp * 1000
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 /**
  * Creates a typed callback for exchanging a Teams SSO token with a backend
@@ -114,6 +184,9 @@ export class TeamsHostedProvider implements IProvider {
   private state: ProviderState = 'SignedOut';
   private listeners: StateListener[] = [];
   private readonly tokenCache = new Map<string, CachedToken>();
+  private readonly pendingTokenRequests = new Map<string, Promise<string>>();
+  /** Advanced on every sign-out so requests started before it cannot sign the provider back in. */
+  private sessionId = 0;
 
   constructor(options: TeamsHostedProviderOptions) {
     if (!options.defaultScopes || options.defaultScopes.length === 0) {
@@ -132,20 +205,27 @@ export class TeamsHostedProvider implements IProvider {
       await this.getAccessToken();
       this.setState('SignedIn');
     } catch (error) {
-      this.clearCache();
+      this.endSession();
       this.setState('SignedOut');
       throw error;
     }
   }
 
   async logout(): Promise<void> {
-    this.clearCache();
+    this.endSession();
     this.setState('SignedOut');
 
     // Remove cached person data before the caller can sign in as another account
     await clearPersonCache();
   }
 
+  /**
+   * Returns a Graph token for the requested scopes.
+   *
+   * Tokens are reused until shortly before they expire, and concurrent calls for the same
+   * scopes share one SSO and exchange round trip. A call that is still pending when
+   * `logout()` runs is rejected instead of signing the provider back in.
+   */
   async getAccessToken(scopes?: string[]): Promise<string> {
     const targetScopes = this.normalizeScopes(scopes);
     const cacheKey = this.buildScopeKey(targetScopes);
@@ -155,21 +235,22 @@ export class TeamsHostedProvider implements IProvider {
       return cached.accessToken;
     }
 
-    const ssoToken = await this.getTeamsSsoTokenFn(targetScopes);
-    if (!ssoToken) {
-      throw new Error('Teams SSO token acquisition returned empty token.');
+    const pending = this.pendingTokenRequests.get(cacheKey);
+    if (pending) {
+      return pending;
     }
 
-    const exchanged = await this.exchangeForGraphTokenFn({
-      ssoToken,
-      scopes: targetScopes,
-    });
+    const request = this.requestToken(targetScopes, cacheKey, this.sessionId);
+    this.pendingTokenRequests.set(cacheKey, request);
 
-    const normalized = this.normalizeExchangedToken(exchanged);
-    this.tokenCache.set(cacheKey, normalized);
-    this.setState('SignedIn');
+    const forget = () => {
+      if (this.pendingTokenRequests.get(cacheKey) === request) {
+        this.pendingTokenRequests.delete(cacheKey);
+      }
+    };
+    request.then(forget, forget);
 
-    return normalized.accessToken;
+    return request;
   }
 
   getState(): ProviderState {
@@ -212,47 +293,54 @@ export class TeamsHostedProvider implements IProvider {
     return [...scopes].sort().join(' ');
   }
 
-  private isTokenValid(token: CachedToken): boolean {
-    if (!token.expiresAtMs) {
-      return true;
+  private async requestToken(scopes: string[], cacheKey: string, sessionId: number): Promise<string> {
+    const ssoToken = await this.getTeamsSsoTokenFn(scopes);
+    if (!ssoToken) {
+      throw new Error('Teams SSO token acquisition returned empty token.');
     }
 
+    const exchanged = await this.exchangeForGraphTokenFn({ ssoToken, scopes });
+    const normalized = this.normalizeExchangedToken(exchanged);
+
+    if (sessionId !== this.sessionId) {
+      throw new Error('The provider was signed out while the Graph token was being acquired.');
+    }
+
+    this.tokenCache.set(cacheKey, normalized);
+    this.setState('SignedIn');
+
+    return normalized.accessToken;
+  }
+
+  private isTokenValid(token: CachedToken): boolean {
     return Date.now() + this.refreshSkewMs < token.expiresAtMs;
   }
 
   private normalizeExchangedToken(token: string | ExchangedGraphToken): CachedToken {
-    if (typeof token === 'string') {
-      if (!token) {
-        throw new Error('Graph token exchange returned empty access token.');
-      }
+    const accessToken = typeof token === 'string' ? token : token?.accessToken;
 
-      return { accessToken: token };
-    }
-
-    if (!token.accessToken) {
+    if (!accessToken) {
       throw new Error('Graph token exchange returned empty access token.');
     }
 
+    const reportedExpiryMs = typeof token === 'string' ? undefined : toEpochMs(token.expiresAt);
+
     return {
-      accessToken: token.accessToken,
-      expiresAtMs: this.toEpochMs(token.expiresAt),
+      accessToken,
+      expiresAtMs:
+        reportedExpiryMs ??
+        readJwtExpiryMs(accessToken) ??
+        // Unknown expiry: reuse the token briefly instead of until sign-out, so an expired
+        // token cannot keep failing Graph calls.
+        Date.now() + this.refreshSkewMs + UNKNOWN_EXPIRY_TOKEN_LIFETIME_MS,
     };
   }
 
-  private toEpochMs(expiresAt?: number | Date): number | undefined {
-    if (!expiresAt) {
-      return undefined;
-    }
-
-    if (expiresAt instanceof Date) {
-      return expiresAt.getTime();
-    }
-
-    return expiresAt;
-  }
-
-  private clearCache(): void {
+  /** Drop cached tokens and detach requests that are still in flight. */
+  private endSession(): void {
+    this.sessionId += 1;
     this.tokenCache.clear();
+    this.pendingTokenRequests.clear();
   }
 
   private setState(nextState: ProviderState): void {

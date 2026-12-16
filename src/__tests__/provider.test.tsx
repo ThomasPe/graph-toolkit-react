@@ -4,6 +4,7 @@ import { renderHook, act } from '@testing-library/react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import {
   GraphProvider,
+  usePersonCacheOptions,
   useProvider,
   useProviderAccountId,
   useProviderState,
@@ -822,5 +823,156 @@ describe('MsalBrowserProvider active account changes', () => {
 
     expect(provider.getState()).toBe('SignedIn');
     expect(provider.getAccountId()).toBe('account-a');
+  });
+});
+
+describe('MsalBrowserProvider interactive redirect', () => {
+  const account = { homeAccountId: 'home-account-id' };
+
+  const createInteractionRequiredProvider = (
+    acquireTokenRedirect: ReturnType<typeof vi.fn>,
+    options?: ConstructorParameters<typeof MsalBrowserProvider>[2]
+  ) =>
+    new MsalBrowserProvider(
+      {
+        getActiveAccount: vi.fn().mockReturnValue(account),
+        acquireTokenSilent: vi
+          .fn()
+          .mockRejectedValue(new InteractionRequiredAuthError('interaction_required')),
+        acquireTokenRedirect,
+      } as never,
+      ['User.Read'],
+      options
+    );
+
+  it('starts a single redirect when several token requests need interaction at once', async () => {
+    let finishRedirect: () => void = () => undefined;
+    const acquireTokenRedirect = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRedirect = resolve;
+        })
+    );
+    const provider = createInteractionRequiredProvider(acquireTokenRedirect);
+
+    const requests = [
+      provider.getAccessToken(),
+      provider.getAccessToken(['Presence.Read']),
+      provider.getAccessToken(),
+    ].map((request) => request.catch((error: unknown) => error));
+
+    await vi.waitFor(() => expect(acquireTokenRedirect).toHaveBeenCalled());
+    finishRedirect();
+
+    const errors = await Promise.all(requests);
+    expect(errors.every((error) => error instanceof RedirectInProgressError)).toBe(true);
+    expect(acquireTokenRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an interaction that is already in progress as a redirect in progress', async () => {
+    const acquireTokenRedirect = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('busy'), { errorCode: 'interaction_in_progress' }));
+    const provider = createInteractionRequiredProvider(acquireTokenRedirect);
+
+    await expect(provider.getAccessToken()).rejects.toBeInstanceOf(RedirectInProgressError);
+  });
+
+  it('calls onInteractionRequired before redirecting', async () => {
+    const acquireTokenRedirect = vi.fn().mockResolvedValue(undefined);
+    const onInteractionRequired = vi.fn().mockImplementation(() => {
+      expect(acquireTokenRedirect).not.toHaveBeenCalled();
+    });
+    const provider = createInteractionRequiredProvider(acquireTokenRedirect, { onInteractionRequired });
+
+    await expect(provider.getAccessToken(['Mail.Read'])).rejects.toBeInstanceOf(RedirectInProgressError);
+
+    expect(onInteractionRequired).toHaveBeenCalledWith({
+      scopes: ['Mail.Read'],
+      error: expect.any(InteractionRequiredAuthError),
+    });
+    expect(acquireTokenRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays on the page and rethrows the MSAL error when onInteractionRequired returns false', async () => {
+    const acquireTokenRedirect = vi.fn().mockResolvedValue(undefined);
+    const onInteractionRequired = vi.fn().mockResolvedValue(false);
+    const provider = createInteractionRequiredProvider(acquireTokenRedirect, { onInteractionRequired });
+
+    const errors = await Promise.all(
+      [provider.getAccessToken(), provider.getAccessToken()].map((request) =>
+        request.catch((error: unknown) => error)
+      )
+    );
+
+    expect(errors.every((error) => error instanceof InteractionRequiredAuthError)).toBe(true);
+    expect(onInteractionRequired).toHaveBeenCalledTimes(1);
+    expect(acquireTokenRedirect).not.toHaveBeenCalled();
+  });
+});
+
+describe('GraphProvider subscriptions and options', () => {
+  it('removes its state handlers from the provider when it unmounts', () => {
+    const handlers = new Set<() => void>();
+    const provider: IProvider = {
+      getAccessToken: vi.fn(),
+      login: vi.fn(),
+      logout: vi.fn(),
+      getState: () => 'SignedIn',
+      onStateChanged: (handler) => {
+        handlers.add(handler);
+      },
+      removeStateChangedHandler: (handler) => {
+        handlers.delete(handler);
+      },
+    };
+
+    const { unmount } = renderHook(() => useProviderState(), {
+      wrapper: ({ children }) => <GraphProvider provider={provider}>{children}</GraphProvider>,
+    });
+
+    expect(handlers.size).toBeGreaterThan(0);
+
+    unmount();
+
+    expect(handlers.size).toBe(0);
+  });
+
+  it('keeps the person cache options stable when an equal inline object is passed', () => {
+    const provider = new MockProvider({ autoSignIn: true });
+
+    const { result, rerender } = renderHook(() => usePersonCacheOptions(), {
+      wrapper: ({ children }) => (
+        <GraphProvider provider={provider} personCacheOptions={{ enabled: false, userTtlMs: 1000 }}>
+          {children}
+        </GraphProvider>
+      ),
+    });
+
+    const firstOptions = result.current;
+    rerender();
+
+    expect(result.current).toBe(firstOptions);
+    expect(result.current).toMatchObject({ enabled: false, userTtlMs: 1000 });
+  });
+});
+
+describe('MockProvider current user', () => {
+  it('uses mockUserId to choose who "me" resolves to', async () => {
+    const provider = new MockProvider({ autoSignIn: true, mockUserId: 'alexw@contoso.com' });
+
+    const me = await provider.getPersonData({ identifier: 'me', fetchPresence: false, fetchPhoto: false });
+    const unspecified = await provider.getPersonData({ fetchPresence: false, fetchPhoto: false });
+
+    expect(me.user?.displayName).toBe('Alex Wilber');
+    expect(unspecified.user?.displayName).toBe('Alex Wilber');
+  });
+
+  it('falls back to the first mock person for an unknown mockUserId', async () => {
+    const provider = new MockProvider({ autoSignIn: true, mockUserId: 'nobody@contoso.com' });
+
+    const me = await provider.getPersonData({ identifier: 'me', fetchPresence: false, fetchPhoto: false });
+
+    expect(me.user?.displayName).toBe('Adele Vance');
   });
 });

@@ -4,7 +4,6 @@ import {
   Button,
   Card,
   Divider,
-  PresenceBadgeStatus,
   Text,
   tokens,
 } from '@fluentui/react-components';
@@ -16,32 +15,7 @@ import {
 } from '@fluentui/react-icons';
 import { PersonDetails } from './Person.types';
 import { getInitials } from '../../utils/graph';
-
-/**
- * Map a Microsoft Graph presence availability value to a Fluent UI presence status.
- *
- * @param availability - The Graph availability string (for example, "Available" or "Busy").
- * @returns The matching Fluent UI {@link PresenceBadgeStatus}, or `undefined` when unknown.
- */
-const mapPresenceStatus = (availability?: string | null): PresenceBadgeStatus | undefined => {
-  switch (availability?.toLowerCase()) {
-    case 'available':
-    case 'availableidle':
-      return 'available';
-    case 'away':
-    case 'berightback':
-      return 'away';
-    case 'busy':
-    case 'busyidle':
-      return 'busy';
-    case 'donotdisturb':
-      return 'do-not-disturb';
-    case 'offline':
-      return 'offline';
-    default:
-      return undefined;
-  }
-};
+import { mapPresenceAvailability } from '../../utils/presence';
 
 /**
  * Props for the {@link PersonCard} component.
@@ -130,7 +104,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({ person, displayName, onE
     : resolvedBusinessPhone
       ? toPhoneHref(resolvedBusinessPhone)
       : undefined;
-  const presenceStatus = mapPresenceStatus(toDisplayText(person.presenceAvailability));
+  const presenceStatus = mapPresenceAvailability(toDisplayText(person.presenceAvailability));
 
   return (
     <Card

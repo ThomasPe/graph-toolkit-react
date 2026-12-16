@@ -39,12 +39,7 @@ const subscribeToProvider = (provider: IProvider, handler: () => void): (() => v
   provider?.onStateChanged?.(handler);
 
   return () => {
-    const removableProvider = provider as IProvider & {
-      removeStateChangedHandler?: (handler: () => void) => void;
-    };
-    if (typeof removableProvider?.removeStateChangedHandler === 'function') {
-      removableProvider.removeStateChangedHandler(handler);
-    }
+    provider?.removeStateChangedHandler?.(handler);
   };
 };
 
@@ -94,12 +89,17 @@ export const GraphProvider: React.FC<GraphProviderProps> = ({
     });
   }, [provider]);
 
+  // Keyed on the individual values so an inline `personCacheOptions` object does not
+  // produce a new context value (and reload every person) on each render.
+  const enabled = personCacheOptions?.enabled ?? DEFAULT_PERSON_CACHE_OPTIONS.enabled;
+  const userTtlMs = personCacheOptions?.userTtlMs ?? DEFAULT_PERSON_CACHE_OPTIONS.userTtlMs;
+  const photoTtlMs = personCacheOptions?.photoTtlMs ?? DEFAULT_PERSON_CACHE_OPTIONS.photoTtlMs;
+  const presenceTtlMs =
+    personCacheOptions?.presenceTtlMs ?? DEFAULT_PERSON_CACHE_OPTIONS.presenceTtlMs;
+
   const resolvedPersonCacheOptions = useMemo<PersonCacheOptions>(
-    () => ({
-      ...DEFAULT_PERSON_CACHE_OPTIONS,
-      ...(personCacheOptions ?? {}),
-    }),
-    [personCacheOptions]
+    () => ({ enabled, userTtlMs, photoTtlMs, presenceTtlMs }),
+    [enabled, userTtlMs, photoTtlMs, presenceTtlMs]
   );
 
   const value = useMemo<GraphProviderContextValue>(

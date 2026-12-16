@@ -496,6 +496,7 @@ describe('Person', () => {
         );
 
         expect(mockedUsePersonData).toHaveBeenCalledWith({
+            enabled: true,
             userId: 'user-1',
             fetchPresence: true,
             fetchPhoto: false,
@@ -520,6 +521,7 @@ describe('Person', () => {
         );
 
         expect(mockedUsePersonData).toHaveBeenCalledWith({
+            enabled: true,
             userId: 'user-1',
             fetchPresence: false,
             fetchPhoto: false,
@@ -563,4 +565,104 @@ describe('Person', () => {
         expect(personaProps.quaternaryText?.props.children).toContain('HQ');
     });
 
+
+    describe('updates and presence', () => {
+        it('does not report the same person again when the parent re-renders from onUpdated', () => {
+            let updateCount = 0;
+
+            const Parent = () => {
+                const [, setLastUpdate] = React.useState<unknown>(null);
+
+                return (
+                    <Person
+                        // New object and handler identities on every render, as in typical inline usage
+                        personDetails={{ displayName: 'Megan Bowen', businessPhones: ['+1 555 0100'] }}
+                        onUpdated={(event) => {
+                            updateCount += 1;
+                            setLastUpdate({ ...event });
+                        }}
+                    />
+                );
+            };
+
+            render(<Parent />);
+
+            expect(updateCount).toBe(1);
+        });
+
+        it('reports again when the supplied person details change', () => {
+            const onUpdated = vi.fn();
+
+            const { rerender } = render(
+                <Person personDetails={{ displayName: 'Megan Bowen' }} onUpdated={onUpdated} />
+            );
+            rerender(<Person personDetails={{ displayName: 'Megan Bowen' }} onUpdated={onUpdated} />);
+            expect(onUpdated).toHaveBeenCalledTimes(1);
+
+            rerender(<Person personDetails={{ displayName: 'Megan B.' }} onUpdated={onUpdated} />);
+
+            expect(onUpdated).toHaveBeenCalledTimes(2);
+            expect(onUpdated).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    trigger: 'personDetailsChanged',
+                    person: expect.objectContaining({ displayName: 'Megan B.' }),
+                })
+            );
+        });
+
+        it('does not load data when person details are supplied', () => {
+            render(<Person personDetails={{ displayName: 'Megan Bowen' }} showPresence />);
+
+            expect(mockedUsePersonData).toHaveBeenCalledWith(
+                expect.objectContaining({ enabled: false, userId: undefined })
+            );
+        });
+
+        it('shows the presence supplied through person details', () => {
+            mockedUsePersonData.mockReturnValue({
+                user: null,
+                presence: null,
+                photoUrl: null,
+                loading: false,
+                error: null,
+            });
+
+            render(
+                <Person
+                    personDetails={{ displayName: 'Megan Bowen', presenceAvailability: 'Away' }}
+                    showPresence
+                />
+            );
+
+            expect(getLastPersonaProps().presence).toEqual({ status: 'away' });
+        });
+
+        it('shows no presence badge when no presence is available', () => {
+            mockedUsePersonData.mockReturnValue({
+                user: null,
+                presence: null,
+                photoUrl: null,
+                loading: false,
+                error: null,
+            });
+
+            render(<Person personDetails={{ displayName: 'Megan Bowen' }} showPresence />);
+
+            expect(getLastPersonaProps().presence).toBeUndefined();
+        });
+
+        it('shows Do Not Disturb as its own presence status', () => {
+            mockedUsePersonData.mockReturnValue({
+                user: { id: 'user-1', displayName: 'Adele Vance' },
+                presence: { id: 'user-1', availability: 'DoNotDisturb', activity: 'Presenting' },
+                photoUrl: null,
+                loading: false,
+                error: null,
+            });
+
+            render(<Person userId="user-1" showPresence />);
+
+            expect(getLastPersonaProps().presence).toEqual({ status: 'do-not-disturb' });
+        });
+    });
 });

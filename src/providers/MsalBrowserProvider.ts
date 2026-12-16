@@ -24,6 +24,47 @@ const isInteractionRequiredError = (error: unknown): boolean =>
   error !== null &&
   (error as { name?: unknown }).name === 'InteractionRequiredAuthError';
 
+/** MSAL's error code for starting an interaction while another one is still running. */
+const MSAL_INTERACTION_IN_PROGRESS_CODE = 'interaction_in_progress';
+
+const isInteractionInProgressError = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  (error as { errorCode?: unknown }).errorCode === MSAL_INTERACTION_IN_PROGRESS_CODE;
+
+/**
+ * Details passed to {@link MsalBrowserProviderOptions.onInteractionRequired}.
+ */
+export interface MsalInteractionRequiredContext {
+  /**
+   * The scopes the token was requested for.
+   */
+  scopes: string[];
+  /**
+   * The error MSAL raised for the silent token request.
+   */
+  error: unknown;
+}
+
+/**
+ * Options for {@link MsalBrowserProvider}.
+ */
+export interface MsalBrowserProviderOptions {
+  /**
+   * Called before the provider leaves the page for an interactive token request, which
+   * happens when a token can no longer be acquired silently (for example after the
+   * session expired or when new consent is needed).
+   *
+   * Use it to save unsaved work or to ask the user first. Return `false` (or a promise
+   * resolving to `false`) to stay on the page: the token request then fails with MSAL's
+   * original error and the app can call `login()` when it is ready. Concurrent token
+   * requests share a single call.
+   */
+  onInteractionRequired?: (
+    context: MsalInteractionRequiredContext
+  ) => boolean | void | Promise<boolean | void>;
+}
+
 /**
  * Error indicating that an interactive redirect has been initiated and token acquisition
  * will continue after navigation completes.
@@ -47,10 +88,18 @@ export class MsalBrowserProvider implements IProvider {
   private state: ProviderState = 'Loading';
   private listeners: Array<() => void> = [];
   private isListeningForAccountChanges = false;
+  private readonly onInteractionRequired?: MsalBrowserProviderOptions['onInteractionRequired'];
+  /** The interactive redirect currently being started, shared by concurrent token requests. */
+  private pendingInteraction: Promise<boolean> | null = null;
 
-  constructor(msalInstance: IPublicClientApplication, defaultScopes: string[]) {
+  constructor(
+    msalInstance: IPublicClientApplication,
+    defaultScopes: string[],
+    options?: MsalBrowserProviderOptions
+  ) {
     this.msalInstance = msalInstance;
     this.defaultScopes = defaultScopes;
+    this.onInteractionRequired = options?.onInteractionRequired;
   }
 
   /**
@@ -132,6 +181,14 @@ export class MsalBrowserProvider implements IProvider {
     await this.msalInstance.logoutRedirect({ account });
   }
 
+  /**
+   * Returns a Graph token, acquired silently when possible.
+   *
+   * When MSAL requires user interaction, the provider starts a single redirect, however
+   * many components asked for a token at the same time, and every caller is rejected with
+   * a {@link RedirectInProgressError}. Use the `onInteractionRequired` option to run code
+   * before the page is left, or to prevent the redirect.
+   */
   async getAccessToken(scopes?: string[]): Promise<string> {
     const targetScopes = scopes && scopes.length > 0 ? scopes : this.defaultScopes;
     const account = this.msalInstance.getActiveAccount() ?? this.account;
@@ -150,16 +207,59 @@ export class MsalBrowserProvider implements IProvider {
       return response.accessToken;
     } catch (error) {
       if (isInteractionRequiredError(error)) {
-        const redirectRequest: RedirectRequest = {
-          scopes: targetScopes,
-          account,
-        };
-        await this.msalInstance.acquireTokenRedirect(redirectRequest);
-        throw new RedirectInProgressError('Redirecting for interactive token acquisition.');
+        const redirecting = await this.startInteraction({ scopes: targetScopes, account }, error);
+
+        if (redirecting) {
+          throw new RedirectInProgressError('Redirecting for interactive token acquisition.');
+        }
       }
 
       throw error;
     }
+  }
+
+  /**
+   * Start the interactive redirect unless one is already being started.
+   *
+   * @param request - The redirect request for the first caller
+   * @param error - The interaction-required error raised by the silent request
+   * @returns True when a redirect is under way, false when the app prevented it
+   */
+  private startInteraction(request: RedirectRequest, error: unknown): Promise<boolean> {
+    if (this.pendingInteraction) {
+      return this.pendingInteraction;
+    }
+
+    const interaction = (async () => {
+      if (this.onInteractionRequired) {
+        const proceed = await this.onInteractionRequired({ scopes: request.scopes, error });
+        if (proceed === false) {
+          return false;
+        }
+      }
+
+      try {
+        await this.msalInstance.acquireTokenRedirect(request);
+      } catch (redirectError) {
+        // Another interaction (started elsewhere in the app) is already leaving the page
+        if (!isInteractionInProgressError(redirectError)) {
+          throw redirectError;
+        }
+      }
+
+      return true;
+    })();
+
+    this.pendingInteraction = interaction;
+
+    const release = () => {
+      if (this.pendingInteraction === interaction) {
+        this.pendingInteraction = null;
+      }
+    };
+    interaction.then(release, release);
+
+    return interaction;
   }
 
   getState(): ProviderState {

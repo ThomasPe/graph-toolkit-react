@@ -8,36 +8,21 @@ import {
   Popover,
   PopoverSurface,
   PopoverTrigger,
-  PresenceBadgeStatus,
   Skeleton,
   SkeletonItem,
 } from '@fluentui/react-components';
 import { usePersonData } from '../../hooks/usePersonData';
 import { getInitials } from '../../utils/graph';
+import { mapPresenceAvailability } from '../../utils/presence';
 import { PersonCard } from './PersonCard';
-import { PersonDetails, PersonLineRenderContext, PersonLineRenderer, PersonProps, PersonView } from './Person.types';
-
-/**
- * Map Graph presence to Fluent UI presence status
- */
-const mapPresence = (availability?: string | null): PresenceBadgeStatus => {
-  switch (availability?.toLowerCase()) {
-    case 'available':
-    case 'availableidle':
-      return 'available';
-    case 'away':
-    case 'berightback':
-      return 'away';
-    case 'busy':
-    case 'busyidle':
-    case 'donotdisturb':
-      return 'busy';
-    case 'offline':
-    case 'presenceunknown':
-    default:
-      return 'offline';
-  }
-};
+import {
+  PersonDetails,
+  PersonLineRenderContext,
+  PersonLineRenderer,
+  PersonProps,
+  PersonUpdateTrigger,
+  PersonView,
+} from './Person.types';
 
 const DEFAULT_LINE_PROPERTIES: Record<PersonView, [string | undefined, string | undefined, string | undefined, string | undefined]> = {
   avatar: [undefined, undefined, undefined, undefined],
@@ -188,6 +173,52 @@ const getVisibleLineCount = (view: PersonView): 0 | 1 | 2 | 3 | 4 => {
 const isLineVisible = (view: PersonView, line: 1 | 2 | 3 | 4): boolean =>
   line <= getVisibleLineCount(view);
 
+/**
+ * Compare two values the way a person field changes: by identity, or element by element
+ * for arrays such as `businessPhones`.
+ */
+const isSameFieldValue = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) {
+    return true;
+  }
+
+  return (
+    Array.isArray(left) &&
+    Array.isArray(right) &&
+    left.length === right.length &&
+    left.every((item, index) => Object.is(item, right[index]))
+  );
+};
+
+/**
+ * Whether two person objects hold the same field values, regardless of object identity.
+ */
+const isSamePerson = (left: PersonDetails | null, right: PersonDetails | null): boolean => {
+  if (left === right) {
+    return true;
+  }
+
+  if (!left || !right) {
+    return false;
+  }
+
+  const leftKeys = Object.keys(left);
+
+  return (
+    leftKeys.length === Object.keys(right).length &&
+    leftKeys.every(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(right, key) && isSameFieldValue(left[key], right[key])
+    )
+  );
+};
+
+interface ReportedPersonUpdate {
+  trigger: PersonUpdateTrigger;
+  person: PersonDetails | null;
+  error: Error | null;
+}
+
 const getSelectFields = (properties: Array<string | undefined>): string[] =>
   [...new Set(properties.flatMap(property => parsePropertyList(property)))]
     .filter(property => !USER_SELECT_EXCLUSIONS.has(property));
@@ -303,6 +334,8 @@ export const Person: React.FC<PersonProps> = ({
 
   // Fetch data if not provided directly
   const { user, presence: graphPresence, photoUrl, loading, error } = usePersonData({
+    // Nothing is loaded when the person is supplied directly
+    enabled: !personDetails,
     userId: personDetails
       ? undefined
       : userId || userPrincipalName || email,
@@ -326,46 +359,55 @@ export const Person: React.FC<PersonProps> = ({
         ...personRecord,
         email: email ?? toDisplayText(personRecord.email),
         presenceActivity: graphPresence?.activity ?? toDisplayText(personRecord.presenceActivity),
-        presenceAvailability: graphPresence?.availability ?? toDisplayText(personRecord.presenceAvailability),
+        presenceAvailability:
+          graphPresence?.availability ?? toDisplayText(personRecord.presenceAvailability),
       }
       : null,
     [email, graphPresence?.activity, graphPresence?.availability, personRecord]
   );
 
+  // The latest handler is kept in a ref, and an update is only reported when the person,
+  // trigger or error actually changed. Otherwise an inline `personDetails` object or
+  // handler, combined with a handler that sets state in the parent, would re-render and
+  // report the same update again, forever.
+  const onUpdatedRef = useRef(onUpdated);
   useEffect(() => {
-    if (!onUpdated || loading) {
+    onUpdatedRef.current = onUpdated;
+  });
+  const lastReportedUpdateRef = useRef<ReportedPersonUpdate | null>(null);
+
+  useEffect(() => {
+    if (loading) {
       return;
     }
+
+    let update: ReportedPersonUpdate | null = null;
 
     if (personDetails && personWithPresence) {
-      onUpdated({
-        trigger: 'personDetailsChanged',
-        person: personWithPresence,
-        loading: false,
-        error,
-      });
+      update = { trigger: 'personDetailsChanged', person: personWithPresence, error };
+    } else if (error) {
+      update = { trigger: 'personLoadFailed', person: null, error };
+    } else if (personWithPresence) {
+      update = { trigger: 'personLoaded', person: personWithPresence, error: null };
+    }
+
+    if (!update) {
       return;
     }
 
-    if (error) {
-      onUpdated({
-        trigger: 'personLoadFailed',
-        person: null,
-        loading: false,
-        error,
-      });
+    const lastReported = lastReportedUpdateRef.current;
+    if (
+      lastReported &&
+      lastReported.trigger === update.trigger &&
+      lastReported.error === update.error &&
+      isSamePerson(lastReported.person, update.person)
+    ) {
       return;
     }
 
-    if (personWithPresence) {
-      onUpdated({
-        trigger: 'personLoaded',
-        person: personWithPresence,
-        loading: false,
-        error: null,
-      });
-    }
-  }, [error, loading, onUpdated, personDetails, personWithPresence]);
+    lastReportedUpdateRef.current = update;
+    onUpdatedRef.current?.({ ...update, loading: false });
+  }, [error, loading, personDetails, personWithPresence]);
 
   if (loading) {
     return (
@@ -435,9 +477,11 @@ export const Person: React.FC<PersonProps> = ({
     ? renderLine(4, resolvedPerson, resolvedLine4Text, renderLine4)
     : undefined;
 
-  const defaultPresence = showPresence && graphPresence
+  // The badge reflects loaded presence, or presence supplied through `personDetails`
+  const presenceAvailability = toDisplayText(resolvedPerson.presenceAvailability);
+  const defaultPresence = showPresence && (graphPresence || presenceAvailability)
     ? {
-      status: mapPresence(graphPresence.availability as string | null),
+      status: mapPresenceAvailability(presenceAvailability) ?? 'offline',
     }
     : undefined;
 

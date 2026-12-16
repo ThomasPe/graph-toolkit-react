@@ -26,6 +26,11 @@ export const DEFAULT_PERSON_CACHE_OPTIONS: PersonCacheOptions = {
 export interface PersonCacheEntry {
   user?: User | null;
   userCachedAt?: number;
+  /**
+   * The fields the cached user was requested with, so a caller that needs more fields
+   * does not get an incomplete user from the cache.
+   */
+  userSelectFields?: string[];
   presence?: Presence | null;
   presenceCachedAt?: number;
   photoUrl?: string | null;

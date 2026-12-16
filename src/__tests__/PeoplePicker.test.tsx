@@ -635,6 +635,59 @@ describe('PeoplePicker', () => {
   });
 });
 
+describe('PeoplePicker update reporting', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedUsePersonData.mockReturnValue({
+      user: null,
+      presence: null,
+      photoUrl: null,
+      loading: false,
+      error: null,
+    });
+  });
+
+  it('does not report the same search results again when the parent re-renders from onUpdated', () => {
+    mockedUsePeopleSearch.mockReturnValue({
+      results: [{ id: '1', displayName: 'Adele Vance' }],
+      loading: false,
+    });
+    let updateCount = 0;
+
+    const Parent = () => {
+      const [, setLastUpdate] = React.useState<unknown>(null);
+
+      return (
+        <PeoplePicker
+          // New array and handler identities on every render, as in typical inline usage
+          selectedPeople={[{ id: '2', displayName: 'Alex Wilber' }]}
+          excludeUserIds={['3']}
+          onUpdated={(event) => {
+            updateCount += 1;
+            setLastUpdate({ ...event });
+          }}
+        />
+      );
+    };
+
+    render(<Parent />);
+
+    expect(updateCount).toBe(1);
+  });
+
+  it('requests only the photo for people that came from search results', () => {
+    render(
+      <PeoplePicker selectedPeople={[{ id: '1', displayName: 'Adele Vance' }]} onSelectionChange={() => {}} />
+    );
+
+    expect(mockedUsePersonData).toHaveBeenCalledWith({
+      userId: '1',
+      fetchUser: false,
+      fetchPhoto: true,
+    });
+  });
+});
+
 describe('isPeopleSearchProvider', () => {
   it('returns true for MockProvider', () => {
     const provider = new MockProvider();
