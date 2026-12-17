@@ -797,6 +797,58 @@ describe('usePersonData cache accuracy and request volume', () => {
       '/users/user-1/photo/$value',
     ]);
   });
+
+  it('sends no further requests once the component has unmounted', async () => {
+    let resolveUser: (user: User) => void = () => undefined;
+    const { client, apiMock } = createGraphClient({
+      '/users/user-1': () =>
+        new Promise<User>((resolve) => {
+          resolveUser = resolve;
+        }),
+      '/users/user-1/presence': () => ({ availability: 'Available', activity: 'Available' }),
+      '/users/user-1/photo/$value': () => 'data:image/png;base64,NEW',
+    });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const { unmount } = renderHook(() => usePersonData({ userId: 'user-1', fetchPresence: true }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/users/user-1'));
+
+    unmount();
+    resolveUser(cachedUser);
+
+    // The profile that was already on its way is still cached for the next component
+    await waitFor(() => expect(mockedWritePersonCache).toHaveBeenCalled());
+    expect(mockedWritePersonCache.mock.calls[0][1]).toMatchObject({ user: cachedUser });
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual(['/users/user-1']);
+  });
+
+  it('keeps loading for a component that still shares the load when another one unmounts', async () => {
+    const provider = {} as never;
+    mockedUseProvider.mockReturnValue(provider);
+    let resolveUser: (user: User) => void = () => undefined;
+    const { client, apiMock } = createGraphClient({
+      '/users/user-1': () =>
+        new Promise<User>((resolve) => {
+          resolveUser = resolve;
+        }),
+      '/users/user-1/photo/$value': () => 'data:image/png;base64,NEW',
+    });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const first = renderHook(() => usePersonData({ userId: 'user-1' }));
+    const second = renderHook(() => usePersonData({ userId: 'user-1' }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/users/user-1'));
+
+    first.unmount();
+    resolveUser(cachedUser);
+
+    await waitFor(() => expect(second.result.current.loading).toBe(false));
+    expect(second.result.current.photoUrl).toBe('data:image/png;base64,NEW');
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual([
+      '/users/user-1',
+      '/users/user-1/photo/$value',
+    ]);
+  });
 });
 
 describe('usePersonData with IPersonDataProvider', () => {

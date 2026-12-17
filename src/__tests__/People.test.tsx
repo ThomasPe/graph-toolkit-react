@@ -242,6 +242,20 @@ describe('People', () => {
     expect(updateCount).toBe(1);
   });
 
+  it('reports the current people to a handler that is attached after they loaded', () => {
+    const people = [{ id: '1', displayName: 'Adele Vance' }];
+    mockedUsePeopleList.mockReturnValue({ people, loading: false, error: null });
+    const onUpdated = vi.fn();
+
+    const { rerender } = render(<People userIds={['1']} />);
+    rerender(<People userIds={['1']} onUpdated={onUpdated} />);
+
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(onUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ trigger: 'peopleLoaded', people })
+    );
+  });
+
   it('shows Do Not Disturb as its own presence status', () => {
     mockedUsePeopleList.mockReturnValue({
       people: [{ id: '1', displayName: 'Adele Vance', presenceAvailability: 'DoNotDisturb' }],

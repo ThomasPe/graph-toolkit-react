@@ -869,13 +869,32 @@ describe('MsalBrowserProvider interactive redirect', () => {
     expect(acquireTokenRedirect).toHaveBeenCalledTimes(1);
   });
 
-  it('treats an interaction that is already in progress as a redirect in progress', async () => {
+  it('treats an interaction in progress as a redirect in progress once it has started a redirect', async () => {
+    const interactionInProgress = Object.assign(new Error('busy'), {
+      errorCode: 'interaction_in_progress',
+    });
     const acquireTokenRedirect = vi
       .fn()
-      .mockRejectedValue(Object.assign(new Error('busy'), { errorCode: 'interaction_in_progress' }));
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(interactionInProgress);
     const provider = createInteractionRequiredProvider(acquireTokenRedirect);
 
     await expect(provider.getAccessToken()).rejects.toBeInstanceOf(RedirectInProgressError);
+    // The page has not unloaded yet and another component asks for a token
+    await expect(provider.getAccessToken()).rejects.toBeInstanceOf(RedirectInProgressError);
+    expect(acquireTokenRedirect).toHaveBeenCalledTimes(2);
+  });
+
+  it('rethrows the MSAL error for an interaction in progress that it did not start', async () => {
+    // MSAL also raises this error for an interaction that was abandoned, for example
+    // with the Back button on the sign-in page
+    const interactionInProgress = Object.assign(new Error('busy'), {
+      errorCode: 'interaction_in_progress',
+    });
+    const acquireTokenRedirect = vi.fn().mockRejectedValue(interactionInProgress);
+    const provider = createInteractionRequiredProvider(acquireTokenRedirect);
+
+    await expect(provider.getAccessToken()).rejects.toBe(interactionInProgress);
   });
 
   it('calls onInteractionRequired before redirecting', async () => {
@@ -908,6 +927,45 @@ describe('MsalBrowserProvider interactive redirect', () => {
     expect(errors.every((error) => error instanceof InteractionRequiredAuthError)).toBe(true);
     expect(onInteractionRequired).toHaveBeenCalledTimes(1);
     expect(acquireTokenRedirect).not.toHaveBeenCalled();
+  });
+
+  it('does not ask again after onInteractionRequired returned false, until login is called', async () => {
+    const acquireTokenRedirect = vi.fn().mockResolvedValue(undefined);
+    const loginRedirect = vi.fn().mockResolvedValue(undefined);
+    const onInteractionRequired = vi.fn().mockReturnValue(false);
+    const provider = new MsalBrowserProvider(
+      {
+        getActiveAccount: vi.fn().mockReturnValue(account),
+        acquireTokenSilent: vi
+          .fn()
+          .mockRejectedValue(new InteractionRequiredAuthError('interaction_required')),
+        acquireTokenRedirect,
+        loginRedirect,
+      } as never,
+      ['User.Read'],
+      { onInteractionRequired }
+    );
+
+    // Token requests that follow each other, as a list loading its people in batches does
+    await expect(provider.getAccessToken()).rejects.toBeInstanceOf(InteractionRequiredAuthError);
+    await expect(provider.getAccessToken()).rejects.toBeInstanceOf(InteractionRequiredAuthError);
+    await expect(provider.getAccessToken(['user.read'])).rejects.toBeInstanceOf(
+      InteractionRequiredAuthError
+    );
+    expect(onInteractionRequired).toHaveBeenCalledTimes(1);
+
+    // Other scopes are a different question
+    await expect(provider.getAccessToken(['Mail.Read'])).rejects.toBeInstanceOf(
+      InteractionRequiredAuthError
+    );
+    expect(onInteractionRequired).toHaveBeenCalledTimes(2);
+
+    await provider.login();
+    onInteractionRequired.mockReturnValue(true);
+
+    await expect(provider.getAccessToken()).rejects.toBeInstanceOf(RedirectInProgressError);
+    expect(onInteractionRequired).toHaveBeenCalledTimes(3);
+    expect(acquireTokenRedirect).toHaveBeenCalledTimes(1);
   });
 });
 

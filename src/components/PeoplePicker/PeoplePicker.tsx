@@ -19,6 +19,7 @@ import {
 import { SearchRegular } from '@fluentui/react-icons';
 import { usePeopleSearch } from '../../hooks/usePeopleSearch';
 import { usePersonData } from '../../hooks/usePersonData';
+import { isSameRecordList } from '../../utils/equality';
 import { getInitials } from '../../utils/graph';
 import { PeoplePickerPerson, PeoplePickerProps } from './PeoplePicker.types';
 
@@ -30,6 +31,13 @@ const MAX_SEARCH_RESULTS_LIMIT = 50;
 
 /** Shared default so an omitted `excludeUserIds` keeps the same identity across renders */
 const NO_EXCLUDED_USER_IDS: string[] = [];
+
+/** The search state last passed to `onUpdated`, kept to skip identical reports */
+interface ReportedSearchUpdate {
+  searchQuery: string;
+  selectedPeople: PeoplePickerPerson[];
+  searchResults: PeoplePickerPerson[];
+}
 
 const getFilteredResults = (
   results: PeoplePickerPerson[],
@@ -237,9 +245,17 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
   useEffect(() => {
     onUpdatedRef.current = onUpdated;
   });
-  const lastSearchUpdateKeyRef = useRef<string | null>(null);
+  const lastSearchUpdateRef = useRef<ReportedSearchUpdate | null>(null);
+  const hasUpdateHandler = Boolean(onUpdated);
 
   useEffect(() => {
+    // Nothing counts as reported while there is no handler, so a handler that is
+    // attached later still receives the current state.
+    if (!hasUpdateHandler) {
+      lastSearchUpdateRef.current = null;
+      return;
+    }
+
     if (searchLoading) {
       return;
     }
@@ -254,17 +270,23 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
       return;
     }
 
-    const updateKey = JSON.stringify([
-      searchQuery,
-      effectiveSelected.map((person) => person.id),
-      filteredResults.map((person) => person.id),
-    ]);
-
-    if (lastSearchUpdateKeyRef.current === updateKey) {
+    // People are compared by their fields, not only by ID: a selection whose names or
+    // photos were refreshed is a change the handler needs to hear about.
+    const lastReported = lastSearchUpdateRef.current;
+    if (
+      lastReported &&
+      lastReported.searchQuery === searchQuery &&
+      isSameRecordList(lastReported.selectedPeople, effectiveSelected) &&
+      isSameRecordList(lastReported.searchResults, filteredResults)
+    ) {
       return;
     }
 
-    lastSearchUpdateKeyRef.current = updateKey;
+    lastSearchUpdateRef.current = {
+      searchQuery,
+      selectedPeople: effectiveSelected,
+      searchResults: filteredResults,
+    };
     onUpdatedRef.current?.({
       trigger: 'searchResultsUpdated',
       searchQuery,
@@ -272,7 +294,7 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
       searchResults: filteredResults,
       loading: false,
     });
-  }, [effectiveSelected, filteredResults, searchLoading, searchQuery]);
+  }, [effectiveSelected, filteredResults, hasUpdateHandler, searchLoading, searchQuery]);
 
   return (
     <TagPicker

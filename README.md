@@ -114,6 +114,8 @@ const provider = new MsalBrowserProvider(msal, ['User.Read'], {
 });
 ```
 
+After the callback returns `false` it is not called again for the same scopes, so the user is asked once and not for every component on the page. Token requests then fail with MSAL's error until you call `provider.login()`.
+
 ### Teams-Hosted Apps
 
 Use `TeamsHostedProvider` when a Teams app already owns TeamsJS authentication and exchanges tokens through a backend.
@@ -149,6 +151,8 @@ export function App() {
 ```
 
 Return the token expiry from your exchange endpoint as `expiresAt` (an ISO date string, or an epoch timestamp in seconds or milliseconds) so tokens are refreshed shortly before they expire. Without it the expiry is read from the token when it is a JWT, and otherwise the token is only reused for a few minutes.
+
+After `provider.logout()`, `getAccessToken()` is rejected until `provider.login()` is called again, so data that was still loading cannot sign the user back in.
 
 ## Components
 

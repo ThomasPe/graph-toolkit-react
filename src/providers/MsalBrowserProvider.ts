@@ -32,6 +32,9 @@ const isInteractionInProgressError = (error: unknown): boolean =>
   error !== null &&
   (error as { errorCode?: unknown }).errorCode === MSAL_INTERACTION_IN_PROGRESS_CODE;
 
+const buildScopeKey = (scopes: string[]): string =>
+  [...new Set(scopes.map((scope) => scope.toLowerCase()))].sort().join(' ');
+
 /**
  * Details passed to {@link MsalBrowserProviderOptions.onInteractionRequired}.
  */
@@ -58,7 +61,9 @@ export interface MsalBrowserProviderOptions {
    * Use it to save unsaved work or to ask the user first. Return `false` (or a promise
    * resolving to `false`) to stay on the page: the token request then fails with MSAL's
    * original error and the app can call `login()` when it is ready. Concurrent token
-   * requests share a single call.
+   * requests share a single call, and after a `false` answer the callback is not called
+   * again for the same scopes until `login()` is called: later token requests fail with
+   * MSAL's error straight away, so the user is not asked over and over.
    */
   onInteractionRequired?: (
     context: MsalInteractionRequiredContext
@@ -91,6 +96,10 @@ export class MsalBrowserProvider implements IProvider {
   private readonly onInteractionRequired?: MsalBrowserProviderOptions['onInteractionRequired'];
   /** The interactive redirect currently being started, shared by concurrent token requests. */
   private pendingInteraction: Promise<boolean> | null = null;
+  /** Account and scope sets for which the app answered `false` in `onInteractionRequired`. */
+  private readonly declinedInteractions = new Set<string>();
+  /** Whether this provider has started a redirect that is now leaving the page. */
+  private hasStartedRedirect = false;
 
   constructor(
     msalInstance: IPublicClientApplication,
@@ -164,13 +173,25 @@ export class MsalBrowserProvider implements IProvider {
 
   async login(): Promise<void> {
     const request: RedirectRequest = { scopes: this.defaultScopes };
-    await this.msalInstance.loginRedirect(request);
+    // An explicit sign-in is the app's go-ahead for interaction again
+    this.declinedInteractions.clear();
+
+    const hadStartedRedirect = this.hasStartedRedirect;
+    this.markRedirectStarted();
+
+    try {
+      await this.msalInstance.loginRedirect(request);
+    } catch (error) {
+      this.hasStartedRedirect = hadStartedRedirect;
+      throw error;
+    }
   }
 
   async logout(): Promise<void> {
     const account = this.msalInstance.getActiveAccount() ?? this.account ?? undefined;
 
     // Clear cached account and update provider state before starting logout redirect
+    this.declinedInteractions.clear();
     this.account = null;
     this.msalInstance.setActiveAccount(null);
     this.setState('SignedOut');
@@ -188,6 +209,10 @@ export class MsalBrowserProvider implements IProvider {
    * many components asked for a token at the same time, and every caller is rejected with
    * a {@link RedirectInProgressError}. Use the `onInteractionRequired` option to run code
    * before the page is left, or to prevent the redirect.
+   *
+   * If MSAL reports that an interaction is already in progress and this provider did not
+   * start it, MSAL's error is thrown unchanged so the app can recover from an interaction
+   * that was abandoned (for example with the browser's Back button).
    */
   async getAccessToken(scopes?: string[]): Promise<string> {
     const targetScopes = scopes && scopes.length > 0 ? scopes : this.defaultScopes;
@@ -230,19 +255,30 @@ export class MsalBrowserProvider implements IProvider {
       return this.pendingInteraction;
     }
 
+    const interactionKey = `${request.account?.homeAccountId ?? ''}|${buildScopeKey(request.scopes)}`;
+
+    // The app already said no for these scopes; do not ask again on every token request
+    if (this.declinedInteractions.has(interactionKey)) {
+      return Promise.resolve(false);
+    }
+
     const interaction = (async () => {
       if (this.onInteractionRequired) {
         const proceed = await this.onInteractionRequired({ scopes: request.scopes, error });
         if (proceed === false) {
+          this.declinedInteractions.add(interactionKey);
           return false;
         }
       }
 
       try {
         await this.msalInstance.acquireTokenRedirect(request);
+        this.markRedirectStarted();
       } catch (redirectError) {
-        // Another interaction (started elsewhere in the app) is already leaving the page
-        if (!isInteractionInProgressError(redirectError)) {
+        // Only a redirect this provider started is known to be leaving the page. MSAL
+        // raises the same error for an interaction that was abandoned and never finished,
+        // which the app can only recover from when it sees MSAL's own error.
+        if (!isInteractionInProgressError(redirectError) || !this.hasStartedRedirect) {
           throw redirectError;
         }
       }
@@ -260,6 +296,30 @@ export class MsalBrowserProvider implements IProvider {
     interaction.then(release, release);
 
     return interaction;
+  }
+
+  /**
+   * Remember that this provider started a redirect. The page normally unloads next; when
+   * the user comes back to it from the browser's back/forward cache, the redirect is over.
+   */
+  private markRedirectStarted(): void {
+    if (this.hasStartedRedirect) {
+      return;
+    }
+
+    this.hasStartedRedirect = true;
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener(
+        'pageshow',
+        (event) => {
+          if (event.persisted) {
+            this.hasStartedRedirect = false;
+          }
+        },
+        { once: true }
+      );
+    }
   }
 
   getState(): ProviderState {

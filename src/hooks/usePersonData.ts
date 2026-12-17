@@ -97,6 +97,8 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
 
   useEffect(() => {
     let cancelled = false;
+    // Lets the shared loader skip requests it has not sent yet once nobody needs them
+    const abortController = new AbortController();
     const customSelectFields = customSelectFieldsKey ? customSelectFieldsKey.split(',') : [];
 
     const fetchData = async () => {
@@ -170,6 +172,7 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
           fetchUser,
           fetchPresence,
           fetchPhoto,
+          signal: abortController.signal,
           onNetworkLoad: () => {
             if (!cancelled) {
               setData((prev) => ({ ...prev, loading: true, error: null }));
@@ -191,6 +194,7 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [
     graphClient,

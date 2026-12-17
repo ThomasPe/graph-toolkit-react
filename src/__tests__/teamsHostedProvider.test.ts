@@ -308,6 +308,7 @@ describe('TeamsHostedProvider token expiry', () => {
             resolveExchange = resolve;
           })
       )
+      .mockResolvedValueOnce('login-token')
       .mockResolvedValueOnce('token-after-login');
     const { provider } = createProvider(exchangeForGraphToken);
 
@@ -321,8 +322,55 @@ describe('TeamsHostedProvider token expiry', () => {
     await expect(pending).rejects.toThrow('signed out');
     expect(provider.getState()).toBe('SignedOut');
 
-    // The stale token was not cached: signing in again exchanges a new one
-    expect(await provider.getAccessToken(['Presence.Read'])).toBe('token-after-login');
+    // The stale token was not cached: after signing in again a new one is exchanged
+    await provider.login();
     expect(provider.getState()).toBe('SignedIn');
+    expect(await provider.getAccessToken(['Presence.Read'])).toBe('token-after-login');
+  });
+
+  it('does not sign back in for a token requested after logout', async () => {
+    const exchangeForGraphToken = vi.fn().mockResolvedValue('graph-token');
+    const { provider } = createProvider(exchangeForGraphToken);
+
+    await provider.login();
+    await provider.logout();
+
+    // For example a component that was still loading data when the user signed out
+    await expect(provider.getAccessToken()).rejects.toThrow('signed out');
+    expect(provider.getState()).toBe('SignedOut');
+    expect(exchangeForGraphToken).toHaveBeenCalledTimes(1);
+
+    await provider.login();
+    expect(provider.getState()).toBe('SignedIn');
+    expect(await provider.getAccessToken()).toBe('graph-token');
+  });
+
+  it('keeps a newer login when an earlier login fails because of a sign-out', async () => {
+    const resolvers: Array<(token: string) => void> = [];
+    const exchangeForGraphToken = vi.fn().mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvers.push(resolve);
+        })
+    );
+    const { provider } = createProvider(exchangeForGraphToken);
+
+    const firstLogin = provider.login().catch((error: unknown) => error);
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+
+    await provider.logout();
+    const secondLogin = provider.login();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+
+    // The first exchange returns after the sign-out: that login fails...
+    resolvers[0]('stale-token');
+    expect(await firstLogin).toBeInstanceOf(Error);
+
+    // ...without ending the session the second login is running in
+    resolvers[1]('fresh-token');
+    await secondLogin;
+
+    expect(provider.getState()).toBe('SignedIn');
+    expect(await provider.getAccessToken()).toBe('fresh-token');
   });
 });

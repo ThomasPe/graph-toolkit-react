@@ -610,6 +610,25 @@ describe('Person', () => {
             );
         });
 
+        it('reports the current person to a handler that is attached after it loaded', () => {
+            const onUpdated = vi.fn();
+
+            const { rerender } = render(<Person personDetails={{ displayName: 'Megan Bowen' }} />);
+            rerender(<Person personDetails={{ displayName: 'Megan Bowen' }} onUpdated={onUpdated} />);
+
+            expect(onUpdated).toHaveBeenCalledTimes(1);
+            expect(onUpdated).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    trigger: 'personDetailsChanged',
+                    person: expect.objectContaining({ displayName: 'Megan Bowen' }),
+                })
+            );
+
+            // Another handler identity alone is not a reason to report again
+            rerender(<Person personDetails={{ displayName: 'Megan Bowen' }} onUpdated={() => onUpdated()} />);
+            expect(onUpdated).toHaveBeenCalledTimes(1);
+        });
+
         it('does not load data when person details are supplied', () => {
             render(<Person personDetails={{ displayName: 'Megan Bowen' }} showPresence />);
 

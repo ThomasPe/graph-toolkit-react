@@ -82,9 +82,12 @@ export const People: React.FC<PeopleProps> = ({
   });
 
   const hasDirectPeople = Boolean(people);
+  const hasUpdateHandler = Boolean(onUpdated);
 
   useEffect(() => {
-    if (loading) {
+    // Depending on whether a handler exists (not on which one) reports the current
+    // people to a handler that is attached after they loaded.
+    if (!hasUpdateHandler || loading) {
       return;
     }
 
@@ -102,7 +105,7 @@ export const People: React.FC<PeopleProps> = ({
       loading: false,
       error,
     });
-  }, [error, hasDirectPeople, loading, resolvedPeople]);
+  }, [error, hasDirectPeople, hasUpdateHandler, loading, resolvedPeople]);
 
   if (loading) {
     return <Spinner size="tiny" />;

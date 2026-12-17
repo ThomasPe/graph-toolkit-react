@@ -83,6 +83,13 @@ export interface LoadPersonOptions {
    * queried, so the caller can show a loading state only when there is something to wait for.
    */
   onNetworkLoad?: () => void;
+  /**
+   * Abort this signal when the result is no longer needed, for example when the
+   * component unmounts. Requests that have not been sent yet are then skipped, unless
+   * another caller sharing the same load still wants the result. A load that was stopped
+   * early resolves with what it had loaded so far.
+   */
+  signal?: AbortSignal;
 }
 
 export interface LoadedPerson {
@@ -151,7 +158,8 @@ const mergeFieldNames = (...lists: ReadonlyArray<readonly string[]>): string[] =
 
 const loadPersonFromGraph = async (
   options: LoadPersonOptions,
-  notifyNetworkLoad: () => void
+  notifyNetworkLoad: () => void,
+  shouldStop: () => boolean
 ): Promise<LoadedPerson> => {
   const {
     graphClient,
@@ -210,6 +218,11 @@ const loadPersonFromGraph = async (
     };
   }
 
+  // Nobody is waiting for the result any more (the cache read above is asynchronous)
+  if (shouldStop()) {
+    return { user: null, presence: null, photoUrl: null };
+  }
+
   notifyNetworkLoad();
 
   const now = Date.now();
@@ -249,10 +262,12 @@ const loadPersonFromGraph = async (
   let presence: Presence | null = null;
   let photoUrl: string | null = null;
 
+  // Before each further request: stop when every caller has gone away meanwhile. What
+  // was loaded up to here is still returned and cached below.
   if (fetchPresence) {
     if (hasFreshPresence) {
       presence = cached?.presence ?? null;
-    } else if (resourcePath) {
+    } else if (resourcePath && !shouldStop()) {
       try {
         presence = (await graphClient.api(`${resourcePath}/presence`).get()) as Presence;
         updatedCache.presenceCachedAt = now;
@@ -271,7 +286,7 @@ const loadPersonFromGraph = async (
   if (fetchPhoto) {
     if (hasFreshPhoto) {
       photoUrl = cached?.photoUrl ?? null;
-    } else if (resourcePath) {
+    } else if (resourcePath && !shouldStop()) {
       try {
         const photoResponse: unknown = await graphClient.api(`${resourcePath}/photo/$value`).get();
         photoUrl = await photoResponseToDataUrl(photoResponse);
@@ -304,7 +319,12 @@ interface PendingLoad {
   promise: Promise<LoadedPerson>;
   isLoadingFromNetwork: boolean;
   networkLoadListeners: Array<() => void>;
+  /** One entry per caller; `undefined` for a caller that cannot cancel. */
+  callerSignals: Array<AbortSignal | undefined>;
 }
+
+const isStillWanted = (entry: PendingLoad): boolean =>
+  entry.callerSignals.some((signal) => !signal?.aborted);
 
 const pendingLoads = new WeakMap<object, Map<string, PendingLoad>>();
 const NO_PROVIDER_KEY = {};
@@ -313,7 +333,8 @@ const NO_PROVIDER_KEY = {};
  * Load a person's profile, presence and photo from Microsoft Graph.
  *
  * Fresh cached values are reused and only the missing or stale parts are requested.
- * Identical loads that overlap in time share one set of requests.
+ * Identical loads that overlap in time share one set of requests. When every caller of a
+ * load has aborted its `signal`, the requests that were not sent yet are skipped.
  *
  * @param options - What to load and for which account
  * @returns The loaded data; parts that were not requested are `null`
@@ -345,6 +366,8 @@ export const loadPerson = (options: LoadPersonOptions): Promise<LoadedPerson> =>
 
   const pending = providerLoads.get(loadKey);
   if (pending) {
+    pending.callerSignals.push(options.signal);
+
     if (options.onNetworkLoad) {
       if (pending.isLoadingFromNetwork) {
         options.onNetworkLoad();
@@ -362,21 +385,39 @@ export const loadPerson = (options: LoadPersonOptions): Promise<LoadedPerson> =>
     promise: undefined as unknown as Promise<LoadedPerson>,
     isLoadingFromNetwork: false,
     networkLoadListeners: options.onNetworkLoad ? [options.onNetworkLoad] : [],
+    callerSignals: [options.signal],
   };
-
-  entry.promise = loadPersonFromGraph(options, () => {
-    entry.isLoadingFromNetwork = true;
-    for (const listener of entry.networkLoadListeners.splice(0)) {
-      listener();
-    }
-  });
-  loads.set(loadKey, entry);
 
   const forget = () => {
     if (loads.get(loadKey) === entry) {
       loads.delete(loadKey);
     }
   };
+
+  entry.promise = loadPersonFromGraph(
+    options,
+    () => {
+      entry.isLoadingFromNetwork = true;
+      for (const listener of entry.networkLoadListeners.splice(0)) {
+        listener();
+      }
+    },
+    () => {
+      if (isStillWanted(entry)) {
+        return false;
+      }
+
+      // The load ends incomplete, so a caller arriving from now on must start its own
+      forget();
+      return true;
+    }
+  );
+
+  // A load that stopped before its first request has already been forgotten above
+  if (isStillWanted(entry)) {
+    loads.set(loadKey, entry);
+  }
+
   entry.promise.then(forget, forget);
 
   return entry.promise;

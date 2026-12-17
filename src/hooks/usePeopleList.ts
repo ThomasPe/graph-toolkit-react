@@ -272,6 +272,8 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
 
   useEffect(() => {
     let cancelled = false;
+    // Lets the shared loader skip requests it has not sent yet once this list is gone
+    const abortController = new AbortController();
 
     const loadPersonByIdentifier = async (identifier: string): Promise<PeoplePerson | null> => {
       if (isPersonDataProvider(provider)) {
@@ -307,6 +309,7 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
         selectFields,
         fetchPresence: showPresence,
         fetchPhoto: true,
+        signal: abortController.signal,
       });
 
       if (!loaded.user) {
@@ -347,6 +350,7 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
         fetchUser: false,
         fetchPresence,
         fetchPhoto,
+        signal: abortController.signal,
       });
 
       return {
@@ -360,7 +364,8 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
       const enriched = await mapWithConcurrency(people, PERSON_LOAD_CONCURRENCY, async person => {
         const identifier = resolveIdentifier(person);
 
-        if (!identifier) {
+        // People still queued when the list goes away are not looked up any more
+        if (!identifier || cancelled) {
           return showPresence ? mergePresence(person, null) : person;
         }
 
@@ -408,6 +413,11 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
           userIds,
           PERSON_LOAD_CONCURRENCY,
           async (identifier): Promise<{ person: PeoplePerson | null; error?: unknown }> => {
+            // People still queued when the list goes away are not loaded any more
+            if (cancelled) {
+              return { person: null };
+            }
+
             try {
               return { person: await loadPersonByIdentifier(identifier) };
             } catch (error) {
@@ -489,6 +499,7 @@ export const usePeopleList = (options?: UsePeopleListOptions): UsePeopleListResu
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
   }, [
     accountId,

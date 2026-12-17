@@ -12,6 +12,7 @@ import {
   SkeletonItem,
 } from '@fluentui/react-components';
 import { usePersonData } from '../../hooks/usePersonData';
+import { isSameRecord } from '../../utils/equality';
 import { getInitials } from '../../utils/graph';
 import { mapPresenceAvailability } from '../../utils/presence';
 import { PersonCard } from './PersonCard';
@@ -172,46 +173,6 @@ const getVisibleLineCount = (view: PersonView): 0 | 1 | 2 | 3 | 4 => {
 
 const isLineVisible = (view: PersonView, line: 1 | 2 | 3 | 4): boolean =>
   line <= getVisibleLineCount(view);
-
-/**
- * Compare two values the way a person field changes: by identity, or element by element
- * for arrays such as `businessPhones`.
- */
-const isSameFieldValue = (left: unknown, right: unknown): boolean => {
-  if (Object.is(left, right)) {
-    return true;
-  }
-
-  return (
-    Array.isArray(left) &&
-    Array.isArray(right) &&
-    left.length === right.length &&
-    left.every((item, index) => Object.is(item, right[index]))
-  );
-};
-
-/**
- * Whether two person objects hold the same field values, regardless of object identity.
- */
-const isSamePerson = (left: PersonDetails | null, right: PersonDetails | null): boolean => {
-  if (left === right) {
-    return true;
-  }
-
-  if (!left || !right) {
-    return false;
-  }
-
-  const leftKeys = Object.keys(left);
-
-  return (
-    leftKeys.length === Object.keys(right).length &&
-    leftKeys.every(
-      (key) =>
-        Object.prototype.hasOwnProperty.call(right, key) && isSameFieldValue(left[key], right[key])
-    )
-  );
-};
 
 interface ReportedPersonUpdate {
   trigger: PersonUpdateTrigger;
@@ -375,8 +336,16 @@ export const Person: React.FC<PersonProps> = ({
     onUpdatedRef.current = onUpdated;
   });
   const lastReportedUpdateRef = useRef<ReportedPersonUpdate | null>(null);
+  const hasUpdateHandler = Boolean(onUpdated);
 
   useEffect(() => {
+    // Nothing counts as reported while there is no handler, so a handler that is
+    // attached later still receives the current state.
+    if (!hasUpdateHandler) {
+      lastReportedUpdateRef.current = null;
+      return;
+    }
+
     if (loading) {
       return;
     }
@@ -400,14 +369,14 @@ export const Person: React.FC<PersonProps> = ({
       lastReported &&
       lastReported.trigger === update.trigger &&
       lastReported.error === update.error &&
-      isSamePerson(lastReported.person, update.person)
+      isSameRecord(lastReported.person, update.person)
     ) {
       return;
     }
 
     lastReportedUpdateRef.current = update;
     onUpdatedRef.current?.({ ...update, loading: false });
-  }, [error, loading, personDetails, personWithPresence]);
+  }, [error, hasUpdateHandler, loading, personDetails, personWithPresence]);
 
   if (loading) {
     return (

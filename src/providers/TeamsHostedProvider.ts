@@ -65,6 +65,8 @@ const DEFAULT_REFRESH_SKEW_MS = 60_000;
 const UNKNOWN_EXPIRY_TOKEN_LIFETIME_MS = 5 * 60_000;
 /** Numeric timestamps below this are epoch seconds (as milliseconds they would be in 1973). */
 const EPOCH_SECONDS_THRESHOLD = 100_000_000_000;
+const SIGNED_OUT_DURING_REQUEST_MESSAGE =
+  'The provider was signed out while the Graph token was being acquired.';
 
 /**
  * Convert the expiry reported by a token exchange into epoch milliseconds.
@@ -187,6 +189,8 @@ export class TeamsHostedProvider implements IProvider {
   private readonly pendingTokenRequests = new Map<string, Promise<string>>();
   /** Advanced on every sign-out so requests started before it cannot sign the provider back in. */
   private sessionId = 0;
+  /** Set by `logout()` and cleared by `login()`. While set, no Graph token is requested. */
+  private isLoggedOut = false;
 
   constructor(options: TeamsHostedProviderOptions) {
     if (!options.defaultScopes || options.defaultScopes.length === 0) {
@@ -200,18 +204,38 @@ export class TeamsHostedProvider implements IProvider {
     this.getAccountIdFn = options.getAccountId;
   }
 
+  /**
+   * Signs in by acquiring a Graph token for the default scopes.
+   *
+   * A call that is still pending when `logout()` runs is rejected and leaves the state
+   * to the sign-out, and to any `login()` that follows it.
+   */
   async login(): Promise<void> {
+    this.isLoggedOut = false;
+    const sessionId = this.sessionId;
+
     try {
       await this.getAccessToken();
+
+      if (sessionId !== this.sessionId) {
+        throw new Error(SIGNED_OUT_DURING_REQUEST_MESSAGE);
+      }
+
       this.setState('SignedIn');
     } catch (error) {
-      this.endSession();
-      this.setState('SignedOut');
+      // Only the session this call started in is ended. After a sign-out, a newer
+      // `login()` may already be running and must not be torn down by this one failing.
+      if (sessionId === this.sessionId) {
+        this.endSession();
+        this.setState('SignedOut');
+      }
+
       throw error;
     }
   }
 
   async logout(): Promise<void> {
+    this.isLoggedOut = true;
     this.endSession();
     this.setState('SignedOut');
 
@@ -224,9 +248,15 @@ export class TeamsHostedProvider implements IProvider {
    *
    * Tokens are reused until shortly before they expire, and concurrent calls for the same
    * scopes share one SSO and exchange round trip. A call that is still pending when
-   * `logout()` runs is rejected instead of signing the provider back in.
+   * `logout()` runs is rejected instead of signing the provider back in, and so is every
+   * call made after `logout()` until `login()` is called again: a component that is still
+   * loading data when the user signs out must not sign them back in.
    */
   async getAccessToken(scopes?: string[]): Promise<string> {
+    if (this.isLoggedOut) {
+      throw new Error('The provider is signed out. Call login() before requesting a Graph token.');
+    }
+
     const targetScopes = this.normalizeScopes(scopes);
     const cacheKey = this.buildScopeKey(targetScopes);
     const cached = this.tokenCache.get(cacheKey);
@@ -303,7 +333,7 @@ export class TeamsHostedProvider implements IProvider {
     const normalized = this.normalizeExchangedToken(exchanged);
 
     if (sessionId !== this.sessionId) {
-      throw new Error('The provider was signed out while the Graph token was being acquired.');
+      throw new Error(SIGNED_OUT_DURING_REQUEST_MESSAGE);
     }
 
     this.tokenCache.set(cacheKey, normalized);
