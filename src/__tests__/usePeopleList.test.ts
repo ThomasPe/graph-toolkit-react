@@ -26,6 +26,16 @@ vi.mock('../hooks/useGraphClient', () => ({
 vi.mock('../providers/ProviderContext', () => ({
   useProvider: vi.fn(),
   useProviderState: vi.fn(),
+  useProviderAccountId: vi.fn(() => null),
+  // Caching is off so every test starts without data from a previous one
+  usePersonCacheOptions: vi.fn(() => DISABLED_PERSON_CACHE_OPTIONS),
+}));
+
+const DISABLED_PERSON_CACHE_OPTIONS = vi.hoisted(() => ({
+  enabled: false,
+  userTtlMs: 0,
+  photoTtlMs: 0,
+  presenceTtlMs: 0,
 }));
 
 describe('usePeopleList', () => {
@@ -422,5 +432,197 @@ describe('usePeopleList', () => {
         department: 'Marketing',
       },
     ]);
+  });
+
+  /**
+   * Build a Graph client whose requests are answered per path. A handler may return the
+   * response or throw to simulate a failed request.
+   */
+  const createGraphClient = (handlers: Record<string, () => unknown>) => {
+    const topMock = vi.fn();
+    const apiMock = vi.fn((path: string) => {
+      const get = vi.fn(async () => {
+        const handler = handlers[path];
+        if (!handler) {
+          throw new Error(`Unexpected Graph request: ${path}`);
+        }
+        return handler();
+      });
+      const request = {
+        get,
+        select: () => request,
+        top: (count: number) => {
+          topMock(count);
+          return request;
+        },
+      };
+
+      return request;
+    });
+
+    return { client: { api: apiMock } as never, apiMock, topMock };
+  };
+
+  it('loads only the missing photo and presence for people returned by a list request', async () => {
+    mockedUseProvider.mockReturnValue({} as never);
+    const { client, apiMock } = createGraphClient({
+      '/users': () => ({
+        value: [
+          { id: 'user-1', displayName: 'Adele Vance' },
+          { id: 'user-2', displayName: 'Alex Wilber' },
+        ],
+      }),
+      '/users/user-1/photo/$value': () => 'data:image/png;base64,ONE',
+      '/users/user-2/photo/$value': () => 'data:image/png;base64,TWO',
+      '/users/user-1/presence': () => ({ availability: 'Available', activity: 'Available' }),
+      '/users/user-2/presence': () => ({ availability: 'Busy', activity: 'InACall' }),
+    });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const { result } = renderHook(() => usePeopleList({ showPresence: true }));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.people).toEqual([
+      expect.objectContaining({
+        id: 'user-1',
+        photoUrl: 'data:image/png;base64,ONE',
+        presenceAvailability: 'Available',
+      }),
+      expect.objectContaining({
+        id: 'user-2',
+        photoUrl: 'data:image/png;base64,TWO',
+        presenceAvailability: 'Busy',
+      }),
+    ]);
+
+    // The profiles came with the list: they are not requested again one by one
+    const requestedPaths = apiMock.mock.calls.map(([path]) => path);
+    expect(requestedPaths).not.toContain('/users/user-1');
+    expect(requestedPaths).not.toContain('/users/user-2');
+    expect(requestedPaths).toHaveLength(5);
+  });
+
+  it('limits how many people are loaded at the same time', async () => {
+    mockedUseProvider.mockReturnValue({} as never);
+    const userIds = Array.from({ length: 20 }, (_, index) => `user-${index}`);
+    let activeRequests = 0;
+    let maxActiveRequests = 0;
+
+    const apiMock = vi.fn((path: string) => {
+      const get = async () => {
+        activeRequests += 1;
+        maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+        await new Promise(resolve => setTimeout(resolve, 1));
+        activeRequests -= 1;
+
+        if (path.endsWith('/photo/$value')) {
+          return null;
+        }
+        return { id: path.replace('/users/', ''), displayName: path };
+      };
+
+      return { get, select: () => ({ get }) };
+    });
+    mockedUseGraphClient.mockReturnValue({ api: apiMock } as never);
+
+    const { result } = renderHook(() => usePeopleList({ userIds }));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.people).toHaveLength(20);
+    expect(maxActiveRequests).toBeGreaterThan(1);
+    expect(maxActiveRequests).toBeLessThanOrEqual(6);
+  });
+
+  it('reports an error when none of the requested userIds can be loaded', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedUseProvider.mockReturnValue({} as never);
+    const { client } = createGraphClient({
+      '/users/user-1': () => {
+        throw new Error('Insufficient privileges');
+      },
+      '/users/user-2': () => {
+        throw new Error('Insufficient privileges');
+      },
+    });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const { result } = renderHook(() => usePeopleList({ userIds: ['user-1', 'user-2'] }));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.people).toEqual([]);
+    expect(result.current.error?.message).toBe('Insufficient privileges');
+    warn.mockRestore();
+  });
+
+  it('keeps the people that loaded when only some userIds fail', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockedUseProvider.mockReturnValue({} as never);
+    const { client } = createGraphClient({
+      '/users/user-1': () => ({ id: 'user-1', displayName: 'Adele Vance' }),
+      '/users/user-1/photo/$value': () => null,
+      '/users/missing': () => {
+        throw new Error('Not found');
+      },
+    });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const { result } = renderHook(() => usePeopleList({ userIds: ['user-1', 'missing'] }));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(result.current.people.map(person => person.id)).toEqual(['user-1']);
+    expect(result.current.error).toBeNull();
+    warn.mockRestore();
+  });
+
+  it.each([
+    [5000, 999],
+    [-3, 1],
+    [2.9, 2],
+    [Number.NaN, 10],
+  ])('turns maxPeople %s into a valid $top of %s', async (maxPeople, expectedTop) => {
+    mockedUseProvider.mockReturnValue({} as never);
+    const { client, topMock } = createGraphClient({ '/users': () => ({ value: [] }) });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const { result } = renderHook(() => usePeopleList({ maxPeople }));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    expect(topMock).toHaveBeenCalledWith(expectedTop);
+  });
+
+  it('gives people without any identifier distinct placeholder IDs and does not look them up', async () => {
+    mockedUseProvider.mockReturnValue({} as never);
+    const { client, apiMock } = createGraphClient({
+      '/users': () => ({
+        value: [{ displayName: 'First Unknown' }, { displayName: 'Second Unknown' }],
+      }),
+    });
+    mockedUseGraphClient.mockReturnValue(client);
+
+    const { result } = renderHook(() => usePeopleList());
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    const ids = result.current.people.map(person => person.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(apiMock.mock.calls.map(([path]) => path)).toEqual(['/users']);
   });
 });

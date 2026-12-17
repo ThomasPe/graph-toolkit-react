@@ -12,15 +12,7 @@ import {
   useProviderState,
 } from '../providers/ProviderContext';
 import { isPersonDataProvider } from '../providers/IPersonDataProvider';
-import { encodeGraphPathSegment, photoResponseToDataUrl } from '../utils/graph';
-import {
-  getPersonCacheGeneration,
-  getPersonCacheKey,
-  isTimestampFresh,
-  PersonCacheEntry,
-  readPersonCache,
-  writePersonCache,
-} from '../utils/personCache';
+import { DEFAULT_USER_SELECT_FIELDS, loadPerson, sanitizeSelectFields } from '../utils/personLoader';
 
 export interface PersonData {
   user: User | null;
@@ -36,19 +28,23 @@ export interface UsePersonDataOptions {
   fetchPresence?: boolean;
   fetchPhoto?: boolean;
   selectFields?: string[];
+  /**
+   * Whether to load the user profile (default: `true`).
+   *
+   * Set to `false` when you already have the profile and only need the photo or
+   * presence: the profile request is skipped and `user` stays `null`. The identifier
+   * must then be a user ID, UPN or `me`. Providers that supply their own person data
+   * may ignore this option.
+   */
+  fetchUser?: boolean;
+  /**
+   * Whether to load anything at all (default: `true`).
+   *
+   * Set to `false` when the data is supplied from elsewhere. The hook then returns
+   * empty data with `loading: false` and makes no requests.
+   */
+  enabled?: boolean;
 }
-
-const DEFAULT_USER_SELECT_FIELDS = [
-  'id',
-  'displayName',
-  'givenName',
-  'surname',
-  'jobTitle',
-  'mail',
-  'department',
-  'officeLocation',
-  'userPrincipalName',
-];
 
 const INITIAL_PERSON_DATA: PersonData = {
   user: null,
@@ -58,11 +54,12 @@ const INITIAL_PERSON_DATA: PersonData = {
   error: null,
 };
 
-const hasNameParts = (user: User): boolean => {
-  return (
-    Object.prototype.hasOwnProperty.call(user, 'givenName') &&
-    Object.prototype.hasOwnProperty.call(user, 'surname')
-  );
+const EMPTY_PERSON_DATA: PersonData = {
+  user: null,
+  presence: null,
+  photoUrl: null,
+  loading: false,
+  error: null,
 };
 
 /**
@@ -74,16 +71,20 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
   const providerState = useProviderState();
   const accountId = useProviderAccountId();
   const personCacheOptions = usePersonCacheOptions();
-  const { userId, userPrincipalName, fetchPresence = false, fetchPhoto = true, selectFields } = options;
-  const resolvedSelectFields = [
-    ...new Set([
-      ...DEFAULT_USER_SELECT_FIELDS,
-      ...(selectFields ?? [])
-        .map((f) => f.trim())
-        .filter((f) => f.length > 0 && /^[a-zA-Z0-9_./]+$/.test(f)),
-    ]),
-  ].join(',');
-  const [data, setData] = useState<PersonData>(INITIAL_PERSON_DATA);
+  const {
+    userId,
+    userPrincipalName,
+    fetchPresence = false,
+    fetchPhoto = true,
+    selectFields,
+    fetchUser = true,
+    enabled = true,
+  } = options;
+  // Joined into a string so an inline `selectFields` array does not reload on every render
+  const customSelectFieldsKey = sanitizeSelectFields(selectFields)
+    .filter((field) => !DEFAULT_USER_SELECT_FIELDS.includes(field))
+    .join(',');
+  const [data, setData] = useState<PersonData>(enabled ? INITIAL_PERSON_DATA : EMPTY_PERSON_DATA);
 
   // Data loaded for one account must never be shown for another (`me` is a different
   // person per account), so drop it during render as soon as the account changes
@@ -96,12 +97,19 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
 
   useEffect(() => {
     let cancelled = false;
-    const customSelectFields = resolvedSelectFields
-      .split(',')
-      .filter((f) => !DEFAULT_USER_SELECT_FIELDS.includes(f));
+    // Lets the shared loader skip requests it has not sent yet once nobody needs them
+    const abortController = new AbortController();
+    const customSelectFields = customSelectFieldsKey ? customSelectFieldsKey.split(',') : [];
 
     const fetchData = async () => {
       const identifier = userId || userPrincipalName;
+
+      if (!enabled) {
+        if (!cancelled) {
+          setData(EMPTY_PERSON_DATA);
+        }
+        return;
+      }
 
       if (isPersonDataProvider(provider)) {
         try {
@@ -123,13 +131,7 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
           }
         } catch (error) {
           if (!cancelled) {
-            setData({
-              user: null,
-              presence: null,
-              photoUrl: null,
-              loading: false,
-              error: error as Error,
-            });
+            setData({ ...EMPTY_PERSON_DATA, error: error as Error });
           }
         }
         return;
@@ -138,10 +140,7 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
       if (providerState !== 'SignedIn') {
         if (!cancelled) {
           setData({
-            user: null,
-            presence: null,
-            photoUrl: null,
-            loading: false,
+            ...EMPTY_PERSON_DATA,
             error: providerState === 'SignedOut' ? null : new Error('Provider not signed in'),
           });
         }
@@ -157,162 +156,36 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
 
       if (!identifier) {
         if (!cancelled) {
-          setData({
-            user: null,
-            presence: null,
-            photoUrl: null,
-            loading: false,
-            error: null,
-          });
-        }
-        return;
-      }
-
-      const cacheKey = personCacheOptions.enabled ? getPersonCacheKey(identifier, accountId) : null;
-      const cacheGeneration = getPersonCacheGeneration();
-      // The loaded data may only be persisted while the session it was loaded for is still
-      // current: no sign-out (which clears the cache) and no account switch in the meantime.
-      const isSameSession = (): boolean =>
-        getPersonCacheGeneration() === cacheGeneration &&
-        (provider?.getState?.() ?? providerState) === 'SignedIn' &&
-        (provider?.getAccountId?.() ?? null) === accountId;
-      const cached = cacheKey ? await readPersonCache(cacheKey) : null;
-      const hasFreshUser = Boolean(
-        cached?.user &&
-          hasNameParts(cached.user) &&
-          isTimestampFresh(cached.userCachedAt, personCacheOptions.userTtlMs)
-      );
-      const hasFreshPresence = Boolean(
-        cached?.presenceCachedAt &&
-        isTimestampFresh(cached.presenceCachedAt, personCacheOptions.presenceTtlMs)
-      );
-      const hasFreshPhoto = Boolean(
-        cached?.photoCachedAt &&
-        isTimestampFresh(cached.photoCachedAt, personCacheOptions.photoTtlMs)
-      );
-
-      if (hasFreshUser && (!fetchPresence || hasFreshPresence) && (!fetchPhoto || hasFreshPhoto)) {
-        if (!cancelled) {
-          setData({
-            user: cached?.user ?? null,
-            presence: fetchPresence ? (cached?.presence ?? null) : null,
-            photoUrl: fetchPhoto ? (cached?.photoUrl ?? null) : null,
-            loading: false,
-            error: null,
-          });
+          setData(EMPTY_PERSON_DATA);
         }
         return;
       }
 
       try {
-        setData((prev) => ({ ...prev, loading: true, error: null }));
-
-        const isCurrentUserQuery = identifier.trim().toLowerCase() === 'me';
-        const now = Date.now();
-        let didFetchUser = false;
-        let didFetchPresence = false;
-        let didFetchPhoto = false;
-
-        let user: User | null = hasFreshUser ? (cached?.user ?? null) : null;
-
-        if (!user) {
-          user = (await graphClient
-            .api(isCurrentUserQuery ? '/me' : `/users/${encodeGraphPathSegment(identifier)}`)
-            .select(resolvedSelectFields)
-            .get()) as User;
-          didFetchUser = true;
-        }
-
-        if (cancelled) return;
-
-        let presence: Presence | null = null;
-        let photoUrl: string | null = null;
-
-        if (fetchPresence) {
-          if (hasFreshPresence) {
-            presence = cached?.presence ?? null;
-          } else if (user?.id) {
-            try {
-              presence = await graphClient
-                .api(
-                  isCurrentUserQuery
-                    ? '/me/presence'
-                    : `/users/${encodeGraphPathSegment(user.id)}/presence`
-                )
-                .get();
-            } catch (err) {
-              console.warn('Failed to fetch presence:', err);
+        const loaded = await loadPerson({
+          graphClient,
+          provider,
+          accountId,
+          identifier,
+          cacheOptions: personCacheOptions,
+          selectFields: customSelectFields,
+          fetchUser,
+          fetchPresence,
+          fetchPhoto,
+          signal: abortController.signal,
+          onNetworkLoad: () => {
+            if (!cancelled) {
+              setData((prev) => ({ ...prev, loading: true, error: null }));
             }
-            didFetchPresence = true;
-          }
-        }
-
-        if (fetchPhoto) {
-          if (hasFreshPhoto) {
-            photoUrl = cached?.photoUrl ?? null;
-          } else if (user?.id) {
-            try {
-              const photoResponse = await graphClient
-                .api(
-                  isCurrentUserQuery
-                    ? '/me/photo/$value'
-                    : `/users/${encodeGraphPathSegment(user.id)}/photo/$value`
-                )
-                .get();
-              photoUrl = await photoResponseToDataUrl(photoResponse);
-            } catch (err) {
-              console.warn('Failed to fetch photo:', err);
-            }
-            didFetchPhoto = true;
-          }
-        }
-
-        const updatedCache: PersonCacheEntry = {
-          ...(cached ?? {}),
-        };
-
-        if (didFetchUser && user) {
-          updatedCache.user = user;
-          updatedCache.userCachedAt = now;
-        }
-
-        if (fetchPresence && (didFetchPresence || hasFreshPresence)) {
-          updatedCache.presence = didFetchPresence ? presence : cached?.presence;
-          updatedCache.presenceCachedAt = didFetchPresence ? now : cached?.presenceCachedAt;
-        }
-
-        if (fetchPhoto && (didFetchPhoto || hasFreshPhoto)) {
-          updatedCache.photoUrl = didFetchPhoto ? photoUrl : cached?.photoUrl;
-          updatedCache.photoCachedAt = didFetchPhoto ? now : cached?.photoCachedAt;
-        }
-
-        if (
-          cacheKey &&
-          (didFetchUser || didFetchPresence || didFetchPhoto) &&
-          updatedCache.user &&
-          isSameSession()
-        ) {
-          await writePersonCache(cacheKey, updatedCache, cacheGeneration);
-        }
+          },
+        });
 
         if (!cancelled) {
-          setData({
-            user,
-            presence,
-            photoUrl,
-            loading: false,
-            error: null,
-          });
+          setData({ ...loaded, loading: false, error: null });
         }
       } catch (error) {
         if (!cancelled) {
-          setData({
-            user: null,
-            presence: null,
-            photoUrl: null,
-            loading: false,
-            error: error as Error,
-          });
+          setData({ ...EMPTY_PERSON_DATA, error: error as Error });
         }
       }
     };
@@ -321,8 +194,22 @@ export const usePersonData = (options: UsePersonDataOptions): PersonData => {
 
     return () => {
       cancelled = true;
+      abortController.abort();
     };
-  }, [graphClient, provider, providerState, accountId, userId, userPrincipalName, fetchPresence, fetchPhoto, personCacheOptions, resolvedSelectFields]);
+  }, [
+    graphClient,
+    provider,
+    providerState,
+    accountId,
+    userId,
+    userPrincipalName,
+    fetchUser,
+    fetchPresence,
+    fetchPhoto,
+    enabled,
+    personCacheOptions,
+    customSelectFieldsKey,
+  ]);
 
   return data;
 };

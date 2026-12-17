@@ -216,4 +216,58 @@ describe('People', () => {
       error: null,
     });
   });
+
+  it('does not report the same people again when the parent re-renders from onUpdated', () => {
+    const people = [{ id: '1', displayName: 'Adele Vance' }];
+    mockedUsePeopleList.mockReturnValue({ people, loading: false, error: null });
+    let updateCount = 0;
+
+    const Parent = () => {
+      const [, setLastUpdate] = React.useState<unknown>(null);
+
+      return (
+        <People
+          // New array and handler identities on every render, as in typical inline usage
+          people={[{ id: '1', displayName: 'Adele Vance' }]}
+          onUpdated={(event) => {
+            updateCount += 1;
+            setLastUpdate({ ...event });
+          }}
+        />
+      );
+    };
+
+    render(<Parent />);
+
+    expect(updateCount).toBe(1);
+  });
+
+  it('reports the current people to a handler that is attached after they loaded', () => {
+    const people = [{ id: '1', displayName: 'Adele Vance' }];
+    mockedUsePeopleList.mockReturnValue({ people, loading: false, error: null });
+    const onUpdated = vi.fn();
+
+    const { rerender } = render(<People userIds={['1']} />);
+    rerender(<People userIds={['1']} onUpdated={onUpdated} />);
+
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(onUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({ trigger: 'peopleLoaded', people })
+    );
+  });
+
+  it('shows Do Not Disturb as its own presence status', () => {
+    mockedUsePeopleList.mockReturnValue({
+      people: [{ id: '1', displayName: 'Adele Vance', presenceAvailability: 'DoNotDisturb' }],
+      loading: false,
+      error: null,
+    });
+
+    render(<People showPresence />);
+
+    const props = avatarGroupItemMock.mock.calls.at(-1)?.[0] as {
+      avatar?: { badge?: { status?: string } };
+    };
+    expect(props.avatar?.badge?.status).toBe('do-not-disturb');
+  });
 });

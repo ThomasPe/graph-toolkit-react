@@ -2,47 +2,27 @@
  * People component - Display a compact group of people as overlapping avatars
  */
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AvatarGroup,
   AvatarGroupItem,
   AvatarGroupPopover,
-  PresenceBadgeStatus,
   Spinner,
 } from '@fluentui/react-components';
 import { usePeopleList } from '../../hooks/usePeopleList';
 import { getInitials } from '../../utils/graph';
+import { mapPresenceAvailability } from '../../utils/presence';
 import { PeoplePerson, PeopleProps } from './People.types';
 
 const DEFAULT_SHOW_MAX = 3;
 const DEFAULT_FETCH_COUNT = 10;
-
-const mapPresence = (availability?: string | null): PresenceBadgeStatus | undefined => {
-  switch (availability?.toLowerCase()) {
-    case 'available':
-    case 'availableidle':
-      return 'available';
-    case 'away':
-    case 'berightback':
-      return 'away';
-    case 'busy':
-    case 'busyidle':
-    case 'donotdisturb':
-      return 'busy';
-    case 'offline':
-    case 'presenceunknown':
-      return 'offline';
-    default:
-      return undefined;
-  }
-};
 
 const getPersonLabel = (person: PeoplePerson): string =>
   person.displayName ?? person.mail ?? person.userPrincipalName ?? person.id;
 
 const renderAvatarGroupItem = (person: PeoplePerson) => {
   const label = getPersonLabel(person);
-  const presence = mapPresence(person.presenceAvailability);
+  const presence = mapPresenceAvailability(person.presenceAvailability);
 
   return (
     <AvatarGroupItem
@@ -93,8 +73,21 @@ export const People: React.FC<PeopleProps> = ({
     showPresence,
   });
 
+  // The latest handler is kept in a ref so the update below is reported when the data
+  // changes, not whenever the parent passes a new handler or `people` array. Otherwise a
+  // handler that sets state in the parent would re-render and be called again, forever.
+  const onUpdatedRef = useRef(onUpdated);
   useEffect(() => {
-    if (!onUpdated || loading) {
+    onUpdatedRef.current = onUpdated;
+  });
+
+  const hasDirectPeople = Boolean(people);
+  const hasUpdateHandler = Boolean(onUpdated);
+
+  useEffect(() => {
+    // Depending on whether a handler exists (not on which one) reports the current
+    // people to a handler that is attached after they loaded.
+    if (!hasUpdateHandler || loading) {
       return;
     }
 
@@ -102,17 +95,17 @@ export const People: React.FC<PeopleProps> = ({
 
     if (error) {
       trigger = 'peopleLoadFailed';
-    } else if (people) {
+    } else if (hasDirectPeople) {
       trigger = 'peopleChanged';
     }
 
-    onUpdated({
+    onUpdatedRef.current?.({
       trigger,
       people: resolvedPeople,
       loading: false,
       error,
     });
-  }, [error, loading, onUpdated, people, resolvedPeople]);
+  }, [error, hasDirectPeople, hasUpdateHandler, loading, resolvedPeople]);
 
   if (loading) {
     return <Spinner size="tiny" />;
