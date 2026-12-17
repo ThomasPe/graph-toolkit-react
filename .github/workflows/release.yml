@@ -81,7 +81,7 @@ jobs:
           echo "::notice::If publish fails, verify npm Trusted Publisher mapping: owner=ThomasPe, repo=graph-toolkit-react, workflow=.github/workflows/release.yml, branch=main."
 
       - name: Create release PR or publish
-        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           title: 'chore: release packages'
           commit: 'chore: release packages'
