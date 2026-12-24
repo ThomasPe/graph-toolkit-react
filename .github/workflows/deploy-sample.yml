@@ -39,7 +39,10 @@ jobs:
       - name: Build sample
         run: npm run build --prefix samples/react-msal-sample
 
+      # Dependabot runs get no repository secrets, so a preview deployment always fails.
+      # The steps above still run to check that the sample builds.
       - name: Deploy to Azure Static Web Apps
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
         uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
         with:
           azure_static_web_apps_api_token: ${{ secrets.STATIC_WEB_APP_DEPLOYMENT }}
@@ -52,7 +55,7 @@ jobs:
   close-pull-request:
     runs-on: ubuntu-latest
     name: Close Pull Request
-    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
 
     steps:
       - name: Close Staging Environment
