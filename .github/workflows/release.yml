@@ -13,6 +13,9 @@ permissions:
 
 jobs:
   release:
+    # npm Trusted Publishing does not check the branch, so a manual run on any other
+    # branch must not get as far as publishing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:
@@ -22,7 +25,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-          cache: npm
+          # No dependency cache here: other workflows can write the npm cache, and this
+          # job is allowed to publish.
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
 
       # Pinned so the job that publishes with an OIDC token does not run whatever npm
