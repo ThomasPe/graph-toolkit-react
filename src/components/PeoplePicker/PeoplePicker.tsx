@@ -19,6 +19,7 @@ import {
 import { SearchRegular } from '@fluentui/react-icons';
 import { usePeopleSearch } from '../../hooks/usePeopleSearch';
 import { usePersonData } from '../../hooks/usePersonData';
+import { isSameRecordList } from '../../utils/equality';
 import { getInitials } from '../../utils/graph';
 import { PeoplePickerPerson, PeoplePickerProps } from './PeoplePicker.types';
 
@@ -27,6 +28,16 @@ const NO_RESULTS_OPTION_VALUE = '__no_results__';
 
 /** Hard upper bound for search results requested from the provider */
 const MAX_SEARCH_RESULTS_LIMIT = 50;
+
+/** Shared default so an omitted `excludeUserIds` keeps the same identity across renders */
+const NO_EXCLUDED_USER_IDS: string[] = [];
+
+/** The search state last passed to `onUpdated`, kept to skip identical reports */
+interface ReportedSearchUpdate {
+  searchQuery: string;
+  selectedPeople: PeoplePickerPerson[];
+  searchResults: PeoplePickerPerson[];
+}
 
 const getFilteredResults = (
   results: PeoplePickerPerson[],
@@ -71,8 +82,10 @@ const FetchedPeoplePickerAvatar: React.FC<{ person: PeoplePickerPerson; size: 16
   person,
   size,
 }) => {
+  // The search result already carries the profile, so only the photo is requested
   const { photoUrl: loadedPhotoUrl } = usePersonData({
     userId: person.id,
+    fetchUser: false,
     fetchPhoto: true,
   });
 
@@ -112,7 +125,7 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
   maxPeople,
   searchMinChars = 1,
   maxSearchResults = 10,
-  excludeUserIds = [],
+  excludeUserIds = NO_EXCLUDED_USER_IDS,
   appearance,
   size,
   disabled,
@@ -129,9 +142,12 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isInputFocused, setIsInputFocused] = useState(false);
 
+  // Keyed on the content so an inline `excludeUserIds` array does not produce new
+  // suggestions (and a new update) on every render
+  const excludeUserIdsKey = JSON.stringify(Array.from(new Set(excludeUserIds)));
   const uniqueExcludeUserIds = useMemo(
-    () => Array.from(new Set(excludeUserIds)),
-    [excludeUserIds]
+    () => JSON.parse(excludeUserIdsKey) as string[],
+    [excludeUserIdsKey]
   );
 
   const effectiveMaxResults = Math.min(
@@ -221,8 +237,26 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
   const isAtMax = maxPeople !== undefined && effectiveSelected.length >= maxPeople;
   const isFirstSearchUpdate = useRef(true);
 
+  // The latest handler is kept in a ref, and a search update is only reported when the
+  // query, selection or suggestions actually changed. Otherwise an inline handler or
+  // `selectedPeople` array, combined with a handler that sets state in the parent, would
+  // re-render and report the same update again, forever.
+  const onUpdatedRef = useRef(onUpdated);
   useEffect(() => {
-    if (!onUpdated || searchLoading) {
+    onUpdatedRef.current = onUpdated;
+  });
+  const lastSearchUpdateRef = useRef<ReportedSearchUpdate | null>(null);
+  const hasUpdateHandler = Boolean(onUpdated);
+
+  useEffect(() => {
+    // Nothing counts as reported while there is no handler, so a handler that is
+    // attached later still receives the current state.
+    if (!hasUpdateHandler) {
+      lastSearchUpdateRef.current = null;
+      return;
+    }
+
+    if (searchLoading) {
       return;
     }
 
@@ -236,14 +270,31 @@ export const PeoplePicker: React.FC<PeoplePickerProps> = ({
       return;
     }
 
-    onUpdated({
+    // People are compared by their fields, not only by ID: a selection whose names or
+    // photos were refreshed is a change the handler needs to hear about.
+    const lastReported = lastSearchUpdateRef.current;
+    if (
+      lastReported &&
+      lastReported.searchQuery === searchQuery &&
+      isSameRecordList(lastReported.selectedPeople, effectiveSelected) &&
+      isSameRecordList(lastReported.searchResults, filteredResults)
+    ) {
+      return;
+    }
+
+    lastSearchUpdateRef.current = {
+      searchQuery,
+      selectedPeople: effectiveSelected,
+      searchResults: filteredResults,
+    };
+    onUpdatedRef.current?.({
       trigger: 'searchResultsUpdated',
       searchQuery,
       selectedPeople: effectiveSelected,
       searchResults: filteredResults,
       loading: false,
     });
-  }, [effectiveSelected, filteredResults, onUpdated, searchLoading, searchQuery]);
+  }, [effectiveSelected, filteredResults, hasUpdateHandler, searchLoading, searchQuery]);
 
   return (
     <TagPicker

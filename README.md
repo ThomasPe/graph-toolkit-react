@@ -106,6 +106,16 @@ export function App() {
 
 Register the redirect URI as a single-page application platform in Microsoft Entra ID.
 
+When a token can no longer be acquired silently, the provider leaves the page once for an interactive sign-in, however many components asked for a token. Pass `onInteractionRequired` to run code first (for example to save unsaved work) or return `false` to stay on the page:
+
+```tsx
+const provider = new MsalBrowserProvider(msal, ['User.Read'], {
+  onInteractionRequired: () => window.confirm('Your session expired. Sign in again?'),
+});
+```
+
+After the callback returns `false` it is not called again for the same scopes, so the user is asked once and not for every component on the page. Token requests then fail with MSAL's error until you call `provider.login()`.
+
 ### Teams-Hosted Apps
 
 Use `TeamsHostedProvider` when a Teams app already owns TeamsJS authentication and exchanges tokens through a backend.
@@ -140,6 +150,10 @@ export function App() {
 }
 ```
 
+Return the token expiry from your exchange endpoint as `expiresAt` (an ISO date string, or an epoch timestamp in seconds or milliseconds) so tokens are refreshed shortly before they expire. Without it the expiry is read from the token when it is a JWT, and otherwise the token is only reused for a few minutes.
+
+After `provider.logout()`, `getAccessToken()` is rejected until `provider.login()` is called again, so data that was still loading cannot sign the user back in.
+
 ## Components
 
 The README keeps component examples intentionally short so it stays useful as new components are added. Explore live examples, props, and behavior in [Storybook](https://thomaspe.github.io/graph-toolkit-react/).
@@ -154,7 +168,9 @@ The README keeps component examples intentionally short so it stays useful as ne
 | `usePeopleList` | Resolve and optionally sort a list of people. | Use when apps need to compose their own list or grid UI. |
 | `usePeopleSearch` | Search users for custom picker experiences. | Use when apps need a fully custom search or picker surface. |
 
-`Person`, `People`, and `PeoplePicker` expose `onUpdated` callbacks so apps can react to direct data changes, resolved content loads, and picker state updates with trigger metadata.
+`Person`, `People`, and `PeoplePicker` expose `onUpdated` callbacks so apps can react to direct data changes, resolved content loads, and picker state updates with trigger metadata. The callback runs when the reported data changes, not on every render, so it is safe to pass an inline handler that sets state.
+
+`usePersonData` accepts `fetchUser: false` to load only the photo or presence of a person whose profile you already have, and `enabled: false` to skip loading.
 
 ## Permissions
 

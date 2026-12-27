@@ -635,6 +635,112 @@ describe('PeoplePicker', () => {
   });
 });
 
+describe('PeoplePicker update reporting', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedUsePersonData.mockReturnValue({
+      user: null,
+      presence: null,
+      photoUrl: null,
+      loading: false,
+      error: null,
+    });
+  });
+
+  it('does not report the same search results again when the parent re-renders from onUpdated', () => {
+    mockedUsePeopleSearch.mockReturnValue({
+      results: [{ id: '1', displayName: 'Adele Vance' }],
+      loading: false,
+    });
+    let updateCount = 0;
+
+    const Parent = () => {
+      const [, setLastUpdate] = React.useState<unknown>(null);
+
+      return (
+        <PeoplePicker
+          // New array and handler identities on every render, as in typical inline usage
+          selectedPeople={[{ id: '2', displayName: 'Alex Wilber' }]}
+          excludeUserIds={['3']}
+          onUpdated={(event) => {
+            updateCount += 1;
+            setLastUpdate({ ...event });
+          }}
+        />
+      );
+    };
+
+    render(<Parent />);
+
+    expect(updateCount).toBe(1);
+  });
+
+  it('reports again when the selected people change but their IDs do not', () => {
+    mockedUsePeopleSearch.mockReturnValue({
+      results: [{ id: '1', displayName: 'Adele Vance' }],
+      loading: false,
+    });
+    const onUpdated = vi.fn();
+
+    const { rerender } = render(
+      <PeoplePicker selectedPeople={[{ id: '2', displayName: 'Alex' }]} onUpdated={onUpdated} />
+    );
+    rerender(
+      <PeoplePicker selectedPeople={[{ id: '2', displayName: 'Alex' }]} onUpdated={onUpdated} />
+    );
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+
+    // The parent refreshed the person's details, for example after loading the full profile
+    rerender(
+      <PeoplePicker
+        selectedPeople={[{ id: '2', displayName: 'Alex Wilber', mail: 'alexw@contoso.com' }]}
+        onUpdated={onUpdated}
+      />
+    );
+
+    expect(onUpdated).toHaveBeenCalledTimes(2);
+    expect(onUpdated).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        trigger: 'searchResultsUpdated',
+        selectedPeople: [{ id: '2', displayName: 'Alex Wilber', mail: 'alexw@contoso.com' }],
+      })
+    );
+  });
+
+  it('reports the current search state to a handler that is attached later', () => {
+    mockedUsePeopleSearch.mockReturnValue({
+      results: [{ id: '1', displayName: 'Adele Vance' }],
+      loading: false,
+    });
+    const onUpdated = vi.fn();
+    const selectedPeople = [{ id: '2', displayName: 'Alex Wilber' }];
+
+    const { rerender } = render(<PeoplePicker selectedPeople={selectedPeople} />);
+    rerender(<PeoplePicker selectedPeople={selectedPeople} onUpdated={onUpdated} />);
+
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(onUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trigger: 'searchResultsUpdated',
+        selectedPeople,
+        searchResults: [{ id: '1', displayName: 'Adele Vance' }],
+      })
+    );
+  });
+
+  it('requests only the photo for people that came from search results', () => {
+    render(
+      <PeoplePicker selectedPeople={[{ id: '1', displayName: 'Adele Vance' }]} onSelectionChange={() => {}} />
+    );
+
+    expect(mockedUsePersonData).toHaveBeenCalledWith({
+      userId: '1',
+      fetchUser: false,
+      fetchPhoto: true,
+    });
+  });
+});
+
 describe('isPeopleSearchProvider', () => {
   it('returns true for MockProvider', () => {
     const provider = new MockProvider();

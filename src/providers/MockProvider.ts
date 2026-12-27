@@ -122,13 +122,38 @@ const MOCK_PEOPLE: PeopleSearchResult[] = [
   photoUrl: MOCK_AVATAR_DATA_URL,
 }));
 
+const findMockPerson = (identifier?: string): PeopleSearchResult | undefined => {
+  const lookupIdentifier = identifier?.trim().toLowerCase();
+
+  if (!lookupIdentifier) {
+    return undefined;
+  }
+
+  return MOCK_PEOPLE.find(
+    (person) =>
+      person.id.toLowerCase() === lookupIdentifier ||
+      person.mail?.toLowerCase() === lookupIdentifier ||
+      person.userPrincipalName?.toLowerCase() === lookupIdentifier ||
+      person.displayName?.toLowerCase() === lookupIdentifier
+  );
+};
+
 export class MockProvider implements IProvider, IPersonDataProvider, IPeopleSearchProvider {
   private state: ProviderState = 'SignedOut';
   private listeners: StateListener[] = [];
+  private readonly currentUser: PeopleSearchResult;
+
+  /**
+   * @param options - `autoSignIn` starts the provider signed in. `mockUserId` selects the
+   * mock person (by ID, mail address, UPN or display name) that acts as the current user
+   * for `me`; it defaults to the first mock person.
+   */
   constructor(options?: { autoSignIn?: boolean; mockUserId?: string }) {
     if (options?.autoSignIn) {
       this.state = 'SignedIn';
     }
+
+    this.currentUser = findMockPerson(options?.mockUserId) ?? MOCK_PEOPLE[0];
   }
 
   getAccessToken(): Promise<string> {
@@ -141,20 +166,12 @@ export class MockProvider implements IProvider, IPersonDataProvider, IPeopleSear
 
   async getPersonData(request: ProviderPersonDataRequest): Promise<ProviderPersonDataResponse> {
     const trimmedIdentifier = request.identifier?.trim();
-    const lookupIdentifier = trimmedIdentifier?.toLowerCase();
-    const matchedPerson = lookupIdentifier && lookupIdentifier !== 'me'
-      ? MOCK_PEOPLE.find((person) =>
-        person.id.toLowerCase() === lookupIdentifier ||
-        person.mail?.toLowerCase() === lookupIdentifier ||
-        person.userPrincipalName?.toLowerCase() === lookupIdentifier ||
-        person.displayName?.toLowerCase() === lookupIdentifier
-      )
-      : MOCK_PEOPLE[0];
+    const isCurrentUserQuery = !trimmedIdentifier || trimmedIdentifier.toLowerCase() === 'me';
+    const matchedPerson = isCurrentUserQuery ? this.currentUser : findMockPerson(trimmedIdentifier);
     const mockPerson = matchedPerson ?? MOCK_PEOPLE[0];
-    const resolvedUserPrincipalName =
-      matchedPerson || !trimmedIdentifier || trimmedIdentifier === 'me'
-        ? mockPerson.userPrincipalName
-        : trimmedIdentifier;
+    const resolvedUserPrincipalName = matchedPerson
+      ? mockPerson.userPrincipalName
+      : trimmedIdentifier;
 
     const mockUser: User = {
       id: mockPerson.id,

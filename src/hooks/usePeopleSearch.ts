@@ -36,6 +36,41 @@ export interface UsePeopleSearchResult {
 const PEOPLE_SEARCH_SELECT_FIELDS =
   'id,displayName,mail,userPrincipalName,jobTitle,department';
 const EMPTY_RESULTS: PeopleSearchResult[] = [];
+const DEFAULT_MAX_RESULTS = 10;
+/** Largest page size Microsoft Graph accepts for `$top` on user collections. */
+const MAX_GRAPH_PAGE_SIZE = 999;
+
+/**
+ * Turn the requested result count into a value Graph accepts for `$top`.
+ *
+ * @param maxResults - Requested maximum, which may be missing, fractional or out of range
+ * @returns A whole number between 1 and the Graph page-size limit
+ */
+const resolveMaxResults = (maxResults?: number): number => {
+  if (typeof maxResults !== 'number' || !Number.isFinite(maxResults)) {
+    return DEFAULT_MAX_RESULTS;
+  }
+
+  return Math.min(MAX_GRAPH_PAGE_SIZE, Math.max(1, Math.floor(maxResults)));
+};
+
+interface SettledSearch {
+  /** Identifies the search the results belong to */
+  key: string;
+  /** The normalized query that was searched (empty for initial suggestions) */
+  query: string;
+  results: PeopleSearchResult[];
+}
+
+/**
+ * Whether one query narrows or widens the other, as happens while typing or deleting.
+ */
+const isRefinementOf = (currentQuery: string, previousQuery: string): boolean => {
+  const current = currentQuery.toLowerCase();
+  const previous = previousQuery.toLowerCase();
+
+  return current.startsWith(previous) || previous.startsWith(current);
+};
 
 /**
  * Normalize a people search query before it is sent to a provider or Graph.
@@ -48,6 +83,24 @@ const EMPTY_RESULTS: PeopleSearchResult[] = [];
  */
 const normalizePeopleSearchQuery = (query: string): string => {
   return query.trim().replace(/"/g, '').trim();
+};
+
+/**
+ * Build the `$search` query value for a people search.
+ *
+ * Backslashes are escaped so they cannot break out of the quoted search terms, and the
+ * whole expression is URL-encoded because the Graph client appends query values to the
+ * request URL as-is (an unencoded `&` or `#` would otherwise split or truncate the query).
+ *
+ * @param normalizedQuery - Query already processed by {@link normalizePeopleSearchQuery}
+ * @returns The encoded `$search` expression
+ */
+const buildPeopleSearchExpression = (normalizedQuery: string): string => {
+  const term = normalizedQuery.replace(/\\/g, '\\\\');
+
+  return encodeURIComponent(
+    `"displayName:${term}" OR "mail:${term}" OR "userPrincipalName:${term}"`
+  );
 };
 
 /**
@@ -70,15 +123,21 @@ export const usePeopleSearch = (
   const provider = useProvider();
   const providerState = useProviderState();
   const minChars = options?.minChars ?? 1;
-  const maxResults = options?.maxResults ?? 10;
+  const maxResults = resolveMaxResults(options?.maxResults);
   const loadInitialResults = options?.loadInitialResults ?? false;
 
-  const [results, setResults] = useState<PeopleSearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [settled, setSettled] = useState<SettledSearch | null>(null);
   const normalizedQuery = normalizePeopleSearchQuery(query);
   const shouldLoadInitialResults = loadInitialResults && query.length === 0;
   const shouldSkipSearch =
     !shouldLoadInitialResults && (!normalizedQuery || normalizedQuery.length < minChars);
+  const searchedQuery = shouldLoadInitialResults ? '' : normalizedQuery;
+  const searchKey = JSON.stringify([
+    shouldLoadInitialResults,
+    searchedQuery,
+    maxResults,
+    providerState,
+  ]);
 
   useEffect(() => {
     if (shouldSkipSearch) {
@@ -88,19 +147,12 @@ export const usePeopleSearch = (
     let cancelled = false;
 
     const search = async () => {
-      setLoading(true);
+      let nextResults: PeopleSearchResult[] = [];
+
       try {
         if (isPeopleSearchProvider(provider)) {
-          const data = await provider.searchPeople(
-            shouldLoadInitialResults ? '' : normalizedQuery,
-            maxResults
-          );
-          if (!cancelled) {
-            setResults(data);
-          }
+          nextResults = await provider.searchPeople(searchedQuery, maxResults);
         } else if (providerState === 'SignedIn' && graphClient) {
-          let nextResults: PeopleSearchResult[];
-
           if (shouldLoadInitialResults) {
             const response = (await graphClient
               .api('/users')
@@ -113,30 +165,20 @@ export const usePeopleSearch = (
             const response = (await graphClient
               .api('/users')
               .header('ConsistencyLevel', 'eventual')
-              .search(`"displayName:${normalizedQuery}" OR "mail:${normalizedQuery}" OR "userPrincipalName:${normalizedQuery}"`)
+              .search(buildPeopleSearchExpression(normalizedQuery))
               .select(PEOPLE_SEARCH_SELECT_FIELDS)
               .top(maxResults)
               .get()) as { value?: PeopleSearchResult[] };
 
             nextResults = response.value ?? [];
           }
-
-          if (!cancelled) {
-            setResults(nextResults);
-          }
-        } else {
-          if (!cancelled) {
-            setResults([]);
-          }
         }
       } catch {
-        if (!cancelled) {
-          setResults([]);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        nextResults = [];
+      }
+
+      if (!cancelled) {
+        setSettled({ key: searchKey, query: searchedQuery, results: nextResults });
       }
     };
 
@@ -145,7 +187,6 @@ export const usePeopleSearch = (
 
       return () => {
         cancelled = true;
-        setLoading(false);
       };
     }
 
@@ -156,10 +197,10 @@ export const usePeopleSearch = (
     return () => {
       cancelled = true;
       clearTimeout(debounceHandle);
-      setLoading(false);
     };
   }, [
     query,
+    searchKey,
     graphClient,
     provider,
     providerState,
@@ -167,12 +208,25 @@ export const usePeopleSearch = (
     maxResults,
     loadInitialResults,
     normalizedQuery,
+    searchedQuery,
     shouldLoadInitialResults,
     shouldSkipSearch,
   ]);
 
+  if (shouldSkipSearch) {
+    return { results: EMPTY_RESULTS, loading: false };
+  }
+
+  // Results belong to the search they were loaded for. Until the current search has
+  // settled (including while it is still debounced) the hook reports `loading`, so callers
+  // do not show "no results" too early. The previous results stay visible meanwhile only
+  // when the user is refining that same query; results of an unrelated query are dropped.
+  if (settled?.key === searchKey) {
+    return { results: settled.results, loading: false };
+  }
+
   return {
-    results: shouldSkipSearch ? EMPTY_RESULTS : results,
-    loading: shouldSkipSearch ? false : loading,
+    results: settled && isRefinementOf(searchedQuery, settled.query) ? settled.results : EMPTY_RESULTS,
+    loading: true,
   };
 };

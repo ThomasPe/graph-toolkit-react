@@ -13,21 +13,28 @@ permissions:
 
 jobs:
   release:
+    # npm Trusted Publishing does not check the branch, so a manual run on any other
+    # branch must not get as far as publishing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-          cache: npm
+          # No dependency cache here: other workflows can write the npm cache, and this
+          # job is allowed to publish.
+          package-manager-cache: false
           registry-url: https://registry.npmjs.org
 
+      # Pinned so the job that publishes with an OIDC token does not run whatever npm
+      # release happens to be newest. Trusted Publishing needs npm 11.5.1 or later.
       - name: Update npm
         run: |
-          npm install -g npm@latest
+          npm install -g npm@12.2.3
           npm -v
 
       - name: Install dependencies
@@ -79,12 +86,12 @@ jobs:
           echo "::notice::If publish fails, verify npm Trusted Publisher mapping: owner=ThomasPe, repo=graph-toolkit-react, workflow=.github/workflows/release.yml, branch=main."
 
       - name: Create release PR or publish
-        uses: changesets/action@v1
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
-          title: 'chore: release packages'
-          commit: 'chore: release packages'
-          version: npm run version-packages
-          publish: npm run publish-packages
+          pr-title: 'chore: release packages'
+          commit-message: 'chore: release packages'
+          version-script: npm run version-packages
+          publish-script: npm run publish-packages
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
