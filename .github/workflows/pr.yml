@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   build-and-test:
@@ -48,10 +47,37 @@ jobs:
       - name: Test
         run: npm run test
 
+  # The lockfile installs React 19, but the package still supports React 18 (see
+  # peerDependencies). This job swaps React 18 in and repeats the type check and the tests.
+  test-react-18:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Exact versions, so that a new 18.x release cannot change what this job tests.
+      - name: Install React 18
+        run: npm install --no-save react@18.3.1 react-dom@18.3.1 @types/react@18.3.33 @types/react-dom@18.3.7
+
+      - name: Type check
+        run: npm run type-check
+
+      - name: Test
+        run: npm run test
+
   # Success check for branch protection rules
   check-build-matrix:
     runs-on: ubuntu-latest
-    needs: build-and-test
+    needs: [build-and-test, test-react-18]
     if: always()
     steps:
       - name: All build matrix options are successful
