@@ -16,6 +16,7 @@ import { isSameRecord } from '../../utils/equality';
 import { getInitials } from '../../utils/graph';
 import { mapPresenceAvailability } from '../../utils/presence';
 import { PersonCard } from './PersonCard';
+import { DEFAULT_PERSON_CARD_STRINGS } from './personCardStrings';
 import {
   PersonDetails,
   PersonLineRenderContext,
@@ -192,6 +193,8 @@ export const Person: React.FC<PersonProps> = ({
   view = 'oneline',
   showPresence = false,
   personCardInteraction = 'none',
+  personCardStrings,
+  onPersonCardAction,
   line1Property,
   line2Property,
   line3Property,
@@ -269,13 +272,15 @@ export const Person: React.FC<PersonProps> = ({
       return;
     }
 
-    if (!isPersonCardOpen) {
-      return;
-    }
-
+    // Cancel a pending open even though the card is still closed, so passing over the
+    // trigger does not open a card the pointer has already left.
     if (hoverOpenTimeoutRef.current !== null) {
       window.clearTimeout(hoverOpenTimeoutRef.current);
       hoverOpenTimeoutRef.current = null;
+    }
+
+    if (!isPersonCardOpen) {
+      return;
     }
 
     if (hoverCloseTimeoutRef.current === null) {
@@ -499,6 +504,8 @@ export const Person: React.FC<PersonProps> = ({
   }
 
   const handleTriggerClick = () => {
+    // A hover that is still waiting to open must not reopen or take over the card
+    clearPersonCardTimers();
     setPersonCardOpenReason('click');
     setIsPersonCardOpen(previous => !previous);
   };
@@ -515,9 +522,12 @@ export const Person: React.FC<PersonProps> = ({
 
     event.preventDefault();
 
+    clearPersonCardTimers();
     setPersonCardOpenReason('keyboard');
     setIsPersonCardOpen(previous => !previous);
   };
+
+  const formatShowDetails = personCardStrings?.showDetails ?? DEFAULT_PERSON_CARD_STRINGS.showDetails;
 
   return (
     <Popover
@@ -537,7 +547,7 @@ export const Person: React.FC<PersonProps> = ({
           style={{ display: 'inline-flex', cursor: 'pointer' }}
           tabIndex={0}
           role="button"
-          aria-label={`Show details for ${displayName}`}
+          aria-label={formatShowDetails(displayName)}
           aria-haspopup="dialog"
           aria-expanded={isPersonCardOpen}
           onClick={handleTriggerClick}
@@ -553,7 +563,13 @@ export const Person: React.FC<PersonProps> = ({
         onMouseEnter={scheduleOpenPersonCard}
         onMouseLeave={scheduleClosePersonCard}
       >
-        <PersonCard person={resolvedPersonForCard} displayName={displayName} onEscape={closePersonCard} />
+        <PersonCard
+          person={resolvedPersonForCard}
+          displayName={displayName}
+          onEscape={closePersonCard}
+          strings={personCardStrings}
+          onAction={onPersonCardAction}
+        />
       </PopoverSurface>
     </Popover>
   );

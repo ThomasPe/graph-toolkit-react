@@ -3,7 +3,7 @@
  */
 
 import type { PersonaProps } from '@fluentui/react-components';
-import type { ReactElement } from 'react';
+import type { MouseEvent, ReactElement } from 'react';
 
 export type PersonView = 'avatar' | 'oneline' | 'twolines' | 'threelines' | 'fourlines';
 
@@ -96,6 +96,80 @@ export interface PersonDetails {
 }
 
 /**
+ * Contact action offered by the person card.
+ */
+export type PersonCardAction = 'chat' | 'call' | 'email';
+
+/**
+ * Details about the contact action a user selected on the person card.
+ */
+export interface PersonCardActionData {
+  /**
+   * The contact action that was selected.
+   */
+  action: PersonCardAction;
+  /**
+   * The email address (`chat` and `email`) or phone number (`call`) the action targets.
+   */
+  value: string;
+  /**
+   * The link the card opens unless the handler prevents it.
+   */
+  href: string;
+  /**
+   * The person shown on the card.
+   */
+  person: PersonDetails;
+}
+
+/**
+ * Handler called when a user selects a contact action on the person card.
+ *
+ * Call `event.preventDefault()` to stop the card from opening the link, for example to start
+ * the chat through the Teams JavaScript SDK instead.
+ *
+ * @param event - The click event of the selected link.
+ * @param data - The selected action, its target and the person it belongs to.
+ */
+export type PersonCardActionHandler = (
+  event: MouseEvent<HTMLElement>,
+  data: PersonCardActionData
+) => void;
+
+/**
+ * Texts of the person card and the element that opens it.
+ */
+export interface PersonCardStrings {
+  /**
+   * Accessible name of the button that starts a Teams chat.
+   */
+  chat: string;
+  /**
+   * Accessible name of the button that starts a call.
+   */
+  call: string;
+  /**
+   * Accessible name of the button that writes an email.
+   */
+  email: string;
+  /**
+   * Builds the text of the office location line.
+   *
+   * @param location - The person's office location.
+   * @returns The text to display.
+   */
+  officeLocation: (location: string) => string;
+  /**
+   * Builds the accessible name of the element that opens the card. Only used by
+   * {@link Person}, because a standalone `PersonCard` has no such element.
+   *
+   * @param displayName - The person's display name.
+   * @returns The accessible name.
+   */
+  showDetails: (displayName: string) => string;
+}
+
+/**
  * Context passed to a {@link PersonLineRenderer} when rendering a line of text.
  */
 export interface PersonLineRenderContext {
@@ -167,6 +241,15 @@ export interface PersonProps extends PersonaProps {
    * - `click`: toggles on click or Enter/Space.
    */
   personCardInteraction?: PersonCardInteraction;
+  /**
+   * Translated texts for the details card. Entries that are left out stay in English.
+   */
+  personCardStrings?: Partial<PersonCardStrings>;
+  /**
+   * Called when users select chat, call or email on the details card. Call
+   * `event.preventDefault()` to handle the action yourself instead of opening its link.
+   */
+  onPersonCardAction?: PersonCardActionHandler;
 
   /**
    * Mapping for the first text line.

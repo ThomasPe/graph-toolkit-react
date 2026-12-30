@@ -13,7 +13,13 @@ import {
   Mail24Regular,
   Phone24Regular,
 } from '@fluentui/react-icons';
-import { PersonDetails } from './Person.types';
+import {
+  PersonCardAction,
+  PersonCardActionHandler,
+  PersonCardStrings,
+  PersonDetails,
+} from './Person.types';
+import { DEFAULT_PERSON_CARD_STRINGS } from './personCardStrings';
 import { getInitials } from '../../utils/graph';
 import { mapPresenceAvailability } from '../../utils/presence';
 
@@ -33,6 +39,15 @@ export interface PersonCardProps {
    * Invoked when users press Escape while focused in the card.
    */
   onEscape?: () => void;
+  /**
+   * Translated texts for the card. Entries that are left out stay in English.
+   */
+  strings?: Partial<PersonCardStrings>;
+  /**
+   * Called when users select chat, call or email. Call `event.preventDefault()` to handle
+   * the action yourself instead of opening its link.
+   */
+  onAction?: PersonCardActionHandler;
 }
 
 const toDisplayText = (value: unknown): string | undefined => {
@@ -69,15 +84,22 @@ const getFirstBusinessPhone = (person: PersonDetails): string | undefined => {
   return toDisplayText(businessPhones[0]);
 };
 
-const toPhoneHref = (value: string): string => `tel:${value.replace(/\s+/g, '')}`;
-
-const renderActionButton = (
-  label: string,
-  icon: React.ReactElement,
-  href: string,
-): React.ReactElement => {
-  return <Button appearance="subtle" icon={icon} aria-label={label} as="a" href={href} />;
+const getContactHref = (action: PersonCardAction, value: string): string => {
+  switch (action) {
+    case 'chat':
+      return `https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(value)}`;
+    case 'call':
+      return `tel:${value.replace(/\s+/g, '')}`;
+    case 'email':
+      return `mailto:${value}`;
+  }
 };
+
+/**
+ * Contact links open outside the current frame: a Teams tab runs in an iframe, which can
+ * neither show Teams itself nor hand over `mailto:` and `tel:` links.
+ */
+const CONTACT_LINK_PROPS = { target: '_blank', rel: 'noreferrer' } as const;
 
 /**
  * Standalone contact details card for a Microsoft Graph person.
@@ -87,24 +109,54 @@ const renderActionButton = (
  * `Person` renders this card automatically when `personCardInteraction` is enabled, and it can
  * also be used directly with pre-resolved person data.
  *
+ * Contact links open in a new window. Use `onAction` to handle them yourself and `strings` to
+ * translate the card.
+ *
  * @param props - The {@link PersonCardProps} describing the person and card behavior.
  * @returns The rendered person card element.
  */
-export const PersonCard: React.FC<PersonCardProps> = ({ person, displayName, onEscape }) => {
+export const PersonCard: React.FC<PersonCardProps> = ({
+  person,
+  displayName,
+  onEscape,
+  strings,
+  onAction,
+}) => {
   const resolvedPersonEmail = getEmailFromPerson(person);
   const resolvedMobilePhone = toDisplayText(person.mobilePhone);
   const resolvedBusinessPhone = getFirstBusinessPhone(person);
-  const teamsChatRecipient = resolvedPersonEmail ? encodeURIComponent(resolvedPersonEmail) : undefined;
   const officeLocation = toDisplayText(person.officeLocation);
   const personCardSubtitle = [toDisplayText(person.jobTitle), toDisplayText(person.department)]
     .filter((item): item is string => Boolean(item))
     .join(' · ');
-  const callHref = resolvedMobilePhone
-    ? toPhoneHref(resolvedMobilePhone)
-    : resolvedBusinessPhone
-      ? toPhoneHref(resolvedBusinessPhone)
-      : undefined;
+  const resolvedPhone = resolvedMobilePhone ?? resolvedBusinessPhone;
   const presenceStatus = mapPresenceAvailability(toDisplayText(person.presenceAvailability));
+  const formatOfficeLocation = strings?.officeLocation ?? DEFAULT_PERSON_CARD_STRINGS.officeLocation;
+
+  const getContactLinkProps = (action: PersonCardAction, value: string) => {
+    const href = getContactHref(action, value);
+
+    return {
+      ...CONTACT_LINK_PROPS,
+      href,
+      onClick: (event: React.MouseEvent<HTMLElement>) =>
+        onAction?.(event, { action, value, href, person }),
+    };
+  };
+
+  const renderActionButton = (
+    action: PersonCardAction,
+    icon: React.ReactElement,
+    value: string,
+  ): React.ReactElement => (
+    <Button
+      {...getContactLinkProps(action, value)}
+      as="a"
+      appearance="subtle"
+      icon={icon}
+      aria-label={strings?.[action] ?? DEFAULT_PERSON_CARD_STRINGS[action]}
+    />
+  );
 
   return (
     <Card
@@ -153,14 +205,12 @@ export const PersonCard: React.FC<PersonCardProps> = ({ person, displayName, onE
               : null}
           </div>
         </div>
-        {resolvedPersonEmail || callHref
+        {resolvedPersonEmail || resolvedPhone
           ? (
             <div style={{ display: 'flex', gap: 16, marginTop: 18 }}>
-              {teamsChatRecipient
-                ? renderActionButton('Chat', <Chat24Regular />, `https://teams.microsoft.com/l/chat/0/0?users=${teamsChatRecipient}`)
-                : null}
-              {callHref ? renderActionButton('Call', <Phone24Regular />, callHref) : null}
-              {resolvedPersonEmail ? renderActionButton('Email', <Mail24Regular />, `mailto:${resolvedPersonEmail}`) : null}
+              {resolvedPersonEmail ? renderActionButton('chat', <Chat24Regular />, resolvedPersonEmail) : null}
+              {resolvedPhone ? renderActionButton('call', <Phone24Regular />, resolvedPhone) : null}
+              {resolvedPersonEmail ? renderActionButton('email', <Mail24Regular />, resolvedPersonEmail) : null}
             </div>
           )
           : null}
@@ -171,28 +221,18 @@ export const PersonCard: React.FC<PersonCardProps> = ({ person, displayName, onE
           ? (
             <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
               <Mail24Regular style={{ color: tokens.colorNeutralForeground3 }} />
-              <a href={`mailto:${resolvedPersonEmail}`} target="_self" rel="noreferrer">
+              <a {...getContactLinkProps('email', resolvedPersonEmail)}>
                 {resolvedPersonEmail}
               </a>
             </div>
           )
           : null}
-        {resolvedMobilePhone
+        {resolvedPhone
           ? (
             <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
               <Phone24Regular style={{ color: tokens.colorNeutralForeground3 }} />
-              <a href={toPhoneHref(resolvedMobilePhone)} target="_self" rel="noreferrer">
-                {resolvedMobilePhone}
-              </a>
-            </div>
-          )
-          : null}
-        {resolvedBusinessPhone && !resolvedMobilePhone
-          ? (
-            <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
-              <Phone24Regular style={{ color: tokens.colorNeutralForeground3 }} />
-              <a href={toPhoneHref(resolvedBusinessPhone)} target="_self" rel="noreferrer">
-                {resolvedBusinessPhone}
+              <a {...getContactLinkProps('call', resolvedPhone)}>
+                {resolvedPhone}
               </a>
             </div>
           )
@@ -201,7 +241,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({ person, displayName, onE
           ? (
             <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
               <Location24Regular style={{ color: tokens.colorNeutralForeground3 }} />
-              <Text style={{ color: tokens.colorNeutralForeground3 }}>Office: {officeLocation}</Text>
+              <Text style={{ color: tokens.colorNeutralForeground3 }}>{formatOfficeLocation(officeLocation)}</Text>
             </div>
           )
           : null}

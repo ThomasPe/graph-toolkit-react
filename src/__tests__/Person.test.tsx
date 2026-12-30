@@ -315,6 +315,101 @@ describe('Person', () => {
         }
     });
 
+    it('does not open the person card when the pointer leaves before the delay has passed', () => {
+        vi.useFakeTimers();
+        render(<Person userId="user-1" personCardInteraction="hover" />);
+
+        const trigger = screen.getByRole('button', { name: /show details for adele vance/i });
+
+        fireEvent.mouseEnter(trigger);
+        act(() => {
+            vi.advanceTimersByTime(100);
+        });
+        fireEvent.mouseLeave(trigger);
+        act(() => {
+            vi.advanceTimersByTime(2000);
+        });
+
+        expect(screen.queryByRole('link', { name: 'adelev@contoso.com' })).toBeNull();
+
+        // The next hover starts its own full delay
+        fireEvent.mouseEnter(trigger);
+        act(() => {
+            vi.advanceTimersByTime(499);
+        });
+        expect(screen.queryByRole('link', { name: 'adelev@contoso.com' })).toBeNull();
+        act(() => {
+            vi.advanceTimersByTime(1);
+        });
+        expect(screen.queryByRole('link', { name: 'adelev@contoso.com' })).not.toBeNull();
+    });
+
+    const cardToggles: Array<[string, (trigger: HTMLElement) => void]> = [
+        ['click', (trigger) => fireEvent.click(trigger)],
+        ['Enter', (trigger) => fireEvent.keyDown(trigger, { key: 'Enter' })],
+    ];
+
+    it.each(cardToggles)('keeps focus in a person card opened with %s while a hover was waiting to open it', (_, toggle) => {
+        vi.useFakeTimers();
+        render(<Person userId="user-1" personCardInteraction="hover" />);
+
+        const trigger = screen.getByRole('button', { name: /show details for adele vance/i });
+
+        fireEvent.mouseEnter(trigger);
+        toggle(trigger);
+        act(() => {
+            vi.advanceTimersByTime(2000);
+        });
+
+        // Popover only renders a dialog while it traps focus, which a hover card does not
+        expect(screen.queryByRole('dialog')).not.toBeNull();
+    });
+
+    it.each(cardToggles)('does not reopen a person card closed with %s while a hover was waiting to open it', (_, toggle) => {
+        vi.useFakeTimers();
+        render(<Person userId="user-1" personCardInteraction="hover" />);
+
+        const trigger = screen.getByRole('button', { name: /show details for adele vance/i });
+
+        fireEvent.mouseEnter(trigger);
+        toggle(trigger);
+        expect(screen.queryByRole('link', { name: 'adelev@contoso.com' })).not.toBeNull();
+        toggle(trigger);
+        act(() => {
+            vi.advanceTimersByTime(2000);
+        });
+
+        expect(screen.queryByRole('link', { name: 'adelev@contoso.com' })).toBeNull();
+    });
+
+    it('passes translations and the action handler to the person card', () => {
+        const onPersonCardAction = vi.fn();
+        render(
+            <Person
+                userId="user-1"
+                personCardInteraction="click"
+                personCardStrings={{
+                    chat: 'Chatten',
+                    showDetails: (displayName) => `Details zu ${displayName} anzeigen`,
+                }}
+                onPersonCardAction={onPersonCardAction}
+            />
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Details zu Adele Vance anzeigen' }));
+        fireEvent.click(screen.getByRole('link', { name: 'Chatten' }));
+
+        expect(onPersonCardAction).toHaveBeenCalledTimes(1);
+        expect(onPersonCardAction).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+                action: 'chat',
+                value: 'adelev@contoso.com',
+                person: expect.objectContaining({ id: 'user-1' }),
+            })
+        );
+    });
+
     it('keeps the person card open when the pointer moves from the trigger onto the card', async () => {
         vi.useFakeTimers();
         try {

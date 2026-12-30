@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { PersonCard } from '../components/Person/PersonCard';
 
 const avatarMock = vi.fn();
@@ -65,6 +65,86 @@ describe('PersonCard', () => {
     expect(screen.queryByRole('link', { name: 'Email' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Chat' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Call' })).toBeNull();
+  });
+
+  it('opens every contact link outside the current frame', () => {
+    render(
+      <PersonCard
+        displayName="Adele Vance"
+        person={{ mail: 'adele@contoso.com', businessPhones: ['+1 555 000 2222'] }}
+      />
+    );
+
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      'https://teams.microsoft.com/l/chat/0/0?users=adele%40contoso.com',
+      'tel:+15550002222',
+      'mailto:adele@contoso.com',
+      'mailto:adele@contoso.com',
+      'tel:+15550002222',
+    ]);
+    for (const link of links) {
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noreferrer');
+    }
+  });
+
+  it('reports the selected contact action and lets the handler replace the link', () => {
+    const person = { mail: 'adele@contoso.com', mobilePhone: '+1 555 000 1111' };
+    const onAction = vi.fn((event: React.MouseEvent<HTMLElement>, data: { action: string }) => {
+      if (data.action === 'chat') {
+        event.preventDefault();
+      }
+    });
+    render(<PersonCard displayName="Adele Vance" person={person} onAction={onAction} />);
+
+    // fireEvent returns false when the default action was prevented
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Chat' }))).toBe(false);
+    expect(onAction).toHaveBeenLastCalledWith(expect.anything(), {
+      action: 'chat',
+      value: 'adele@contoso.com',
+      href: 'https://teams.microsoft.com/l/chat/0/0?users=adele%40contoso.com',
+      person,
+    });
+
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Call' }))).toBe(true);
+    expect(onAction).toHaveBeenLastCalledWith(expect.anything(), {
+      action: 'call',
+      value: '+1 555 000 1111',
+      href: 'tel:+15550001111',
+      person,
+    });
+
+    expect(fireEvent.click(screen.getByRole('link', { name: 'adele@contoso.com' }))).toBe(true);
+    expect(onAction).toHaveBeenLastCalledWith(expect.anything(), {
+      action: 'email',
+      value: 'adele@contoso.com',
+      href: 'mailto:adele@contoso.com',
+      person,
+    });
+  });
+
+  it('uses the supplied strings and keeps English for the ones left out', () => {
+    render(
+      <PersonCard
+        displayName="Adele Vance"
+        person={{
+          mail: 'adele@contoso.com',
+          mobilePhone: '+1 555 000 1111',
+          officeLocation: 'Gebäude 1',
+        }}
+        strings={{
+          call: 'Anrufen',
+          email: undefined,
+          officeLocation: (location) => `Büro: ${location}`,
+        }}
+      />
+    );
+
+    expect(screen.getByRole('link', { name: 'Anrufen' })).toBeTruthy();
+    expect(screen.getByText('Büro: Gebäude 1')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Chat' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Email' })).toBeTruthy();
   });
 
   it('uses shared initials logic for the avatar when no photo is available', () => {
