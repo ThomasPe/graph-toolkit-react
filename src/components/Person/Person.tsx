@@ -194,6 +194,7 @@ export const Person: React.FC<PersonProps> = ({
   showPresence = false,
   personCardInteraction = 'none',
   personCardStrings,
+  personCardLinkTarget,
   onPersonCardAction,
   line1Property,
   line2Property,
@@ -568,6 +569,7 @@ export const Person: React.FC<PersonProps> = ({
           displayName={displayName}
           onEscape={closePersonCard}
           strings={personCardStrings}
+          linkTarget={personCardLinkTarget}
           onAction={onPersonCardAction}
         />
       </PopoverSurface>

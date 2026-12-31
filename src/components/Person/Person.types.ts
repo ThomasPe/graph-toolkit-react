@@ -101,6 +101,14 @@ export interface PersonDetails {
 export type PersonCardAction = 'chat' | 'call' | 'email';
 
 /**
+ * Where the email and phone links of the person card open.
+ *
+ * - `_blank`: in a new window, which a Teams tab needs.
+ * - `_self`: in the current frame.
+ */
+export type PersonCardLinkTarget = '_blank' | '_self';
+
+/**
  * Details about the contact action a user selected on the person card.
  */
 export interface PersonCardActionData {
@@ -245,6 +253,11 @@ export interface PersonProps extends PersonaProps {
    * Translated texts for the details card. Entries that are left out stay in English.
    */
   personCardStrings?: Partial<PersonCardStrings>;
+  /**
+   * Where the email and phone links of the details card open (default: `_blank`). The Teams
+   * chat link always opens in a new window.
+   */
+  personCardLinkTarget?: PersonCardLinkTarget;
   /**
    * Called when users select chat, call or email on the details card. Call
    * `event.preventDefault()` to handle the action yourself instead of opening its link.

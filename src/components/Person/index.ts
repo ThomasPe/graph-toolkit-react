@@ -10,6 +10,7 @@ export type {
   PersonCardActionData,
   PersonCardActionHandler,
   PersonCardInteraction,
+  PersonCardLinkTarget,
   PersonCardStrings,
   PersonLineRenderContext,
   PersonLineRenderer,

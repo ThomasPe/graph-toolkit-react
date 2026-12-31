@@ -89,6 +89,25 @@ describe('PersonCard', () => {
     }
   });
 
+  it('keeps email and phone links in the current frame when asked to, but not the chat link', () => {
+    render(
+      <PersonCard
+        displayName="Adele Vance"
+        person={{ mail: 'adele@contoso.com', mobilePhone: '+1 555 000 1111' }}
+        linkTarget="_self"
+      />
+    );
+
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => [link.getAttribute('href'), link.getAttribute('target')])).toEqual([
+      ['https://teams.microsoft.com/l/chat/0/0?users=adele%40contoso.com', '_blank'],
+      ['tel:+15550001111', '_self'],
+      ['mailto:adele@contoso.com', '_self'],
+      ['mailto:adele@contoso.com', '_self'],
+      ['tel:+15550001111', '_self'],
+    ]);
+  });
+
   it('reports the selected contact action and lets the handler replace the link', () => {
     const person = { mail: 'adele@contoso.com', mobilePhone: '+1 555 000 1111' };
     const onAction = vi.fn((event: React.MouseEvent<HTMLElement>, data: { action: string }) => {

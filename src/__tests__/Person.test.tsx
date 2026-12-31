@@ -382,7 +382,7 @@ describe('Person', () => {
         expect(screen.queryByRole('link', { name: 'adelev@contoso.com' })).toBeNull();
     });
 
-    it('passes translations and the action handler to the person card', () => {
+    it('passes translations, the link target and the action handler to the person card', () => {
         const onPersonCardAction = vi.fn();
         render(
             <Person
@@ -392,11 +392,19 @@ describe('Person', () => {
                     chat: 'Chatten',
                     showDetails: (displayName) => `Details zu ${displayName} anzeigen`,
                 }}
+                personCardLinkTarget="_self"
                 onPersonCardAction={onPersonCardAction}
             />
         );
 
+        // The card's props are not passed on to the Persona, which would put them in the DOM
+        const personaProps = getLastPersonaProps();
+        expect(personaProps).not.toHaveProperty('personCardStrings');
+        expect(personaProps).not.toHaveProperty('personCardLinkTarget');
+        expect(personaProps).not.toHaveProperty('onPersonCardAction');
+
         fireEvent.click(screen.getByRole('button', { name: 'Details zu Adele Vance anzeigen' }));
+        expect(screen.getByRole('link', { name: 'adelev@contoso.com' }).getAttribute('target')).toBe('_self');
         fireEvent.click(screen.getByRole('link', { name: 'Chatten' }));
 
         expect(onPersonCardAction).toHaveBeenCalledTimes(1);

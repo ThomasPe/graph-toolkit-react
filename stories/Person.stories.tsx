@@ -103,6 +103,14 @@ Story organization follows Fluent Persona docs, while Graph-specific stories foc
       control: false,
       description: 'Translated texts for the details card. Entries that are left out stay in English.',
     },
+    personCardLinkTarget: {
+      control: 'radio',
+      options: ['_blank', '_self'],
+      description: 'Where the email and phone links of the details card open. The Teams chat link always opens in a new window.',
+      table: {
+        defaultValue: { summary: '_blank' },
+      },
+    },
     onPersonCardAction: {
       control: false,
       description: 'Called when users select chat, call or email on the details card. Call `event.preventDefault()` to handle the action yourself instead of opening its link.',

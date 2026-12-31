@@ -16,6 +16,7 @@ import {
 import {
   PersonCardAction,
   PersonCardActionHandler,
+  PersonCardLinkTarget,
   PersonCardStrings,
   PersonDetails,
 } from './Person.types';
@@ -43,6 +44,11 @@ export interface PersonCardProps {
    * Translated texts for the card. Entries that are left out stay in English.
    */
   strings?: Partial<PersonCardStrings>;
+  /**
+   * Where the email and phone links open (default: `_blank`). Set `_self` to open them in
+   * the current frame. The Teams chat link always opens in a new window.
+   */
+  linkTarget?: PersonCardLinkTarget;
   /**
    * Called when users select chat, call or email. Call `event.preventDefault()` to handle
    * the action yourself instead of opening its link.
@@ -96,10 +102,10 @@ const getContactHref = (action: PersonCardAction, value: string): string => {
 };
 
 /**
- * Contact links open outside the current frame: a Teams tab runs in an iframe, which can
- * neither show Teams itself nor hand over `mailto:` and `tel:` links.
+ * By default contact links open outside the current frame: a Teams tab runs in an iframe,
+ * which can neither show Teams itself nor hand over `mailto:` and `tel:` links.
  */
-const CONTACT_LINK_PROPS = { target: '_blank', rel: 'noreferrer' } as const;
+const DEFAULT_LINK_TARGET: PersonCardLinkTarget = '_blank';
 
 /**
  * Standalone contact details card for a Microsoft Graph person.
@@ -109,8 +115,8 @@ const CONTACT_LINK_PROPS = { target: '_blank', rel: 'noreferrer' } as const;
  * `Person` renders this card automatically when `personCardInteraction` is enabled, and it can
  * also be used directly with pre-resolved person data.
  *
- * Contact links open in a new window. Use `onAction` to handle them yourself and `strings` to
- * translate the card.
+ * Contact links open in a new window; `linkTarget` keeps the email and phone links in the
+ * current frame. Use `onAction` to handle them yourself and `strings` to translate the card.
  *
  * @param props - The {@link PersonCardProps} describing the person and card behavior.
  * @returns The rendered person card element.
@@ -120,6 +126,7 @@ export const PersonCard: React.FC<PersonCardProps> = ({
   displayName,
   onEscape,
   strings,
+  linkTarget = DEFAULT_LINK_TARGET,
   onAction,
 }) => {
   const resolvedPersonEmail = getEmailFromPerson(person);
@@ -137,7 +144,9 @@ export const PersonCard: React.FC<PersonCardProps> = ({
     const href = getContactHref(action, value);
 
     return {
-      ...CONTACT_LINK_PROPS,
+      // The chat link is a web page, which would replace the app in the current frame
+      target: action === 'chat' ? '_blank' : linkTarget,
+      rel: 'noreferrer',
       href,
       onClick: (event: React.MouseEvent<HTMLElement>) =>
         onAction?.(event, { action, value, href, person }),

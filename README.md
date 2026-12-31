@@ -154,7 +154,7 @@ Return the token expiry from your exchange endpoint as `expiresAt` (an ISO date 
 
 After `provider.logout()`, `getAccessToken()` is rejected until `provider.login()` is called again, so data that was still loading cannot sign the user back in.
 
-The person card opens its chat, call and email links in a new window, which also works inside a Teams tab. Pass `onPersonCardAction` to handle an action yourself, for example to open the chat through TeamsJS, and `personCardStrings` to translate the card:
+The person card opens its chat, call and email links in a new window, which also works inside a Teams tab. Browser-hosted apps can set `personCardLinkTarget="_self"` to open the email and phone links in the current frame; the chat link always opens in a new window. Pass `onPersonCardAction` to handle an action yourself, for example to open the chat through TeamsJS, and `personCardStrings` to translate the card:
 
 ```tsx
 import { chat } from '@microsoft/teams-js';
@@ -184,8 +184,8 @@ The README keeps component examples intentionally short so it stays useful as ne
 
 | Component or hook | Purpose | Where to start |
 | --- | --- | --- |
-| `Person` | Render a Microsoft Graph user with Fluent UI `Persona`, profile photo, presence, and configurable text lines. Set `personCardInteraction` to `"hover"` or `"click"` to reveal a contact details card, `personCardStrings` to translate it, and `onPersonCardAction` to handle its contact actions. | Storybook examples for profile views, line rendering, direct data, and presence. |
-| `PersonCard` | Standalone contact details card with profile fields and quick actions (email, Teams chat, call). Rendered automatically by `Person` when `personCardInteraction` is enabled, or used directly with resolved `PersonDetails`. Accepts `strings` and `onAction`. | Storybook person-card hover, click and translation examples. |
+| `Person` | Render a Microsoft Graph user with Fluent UI `Persona`, profile photo, presence, and configurable text lines. Set `personCardInteraction` to `"hover"` or `"click"` to reveal a contact details card, `personCardStrings` to translate it, `personCardLinkTarget` to choose where its email and phone links open, and `onPersonCardAction` to handle its contact actions. | Storybook examples for profile views, line rendering, direct data, and presence. |
+| `PersonCard` | Standalone contact details card with profile fields and quick actions (email, Teams chat, call). Rendered automatically by `Person` when `personCardInteraction` is enabled, or used directly with resolved `PersonDetails`. Accepts `strings`, `linkTarget` and `onAction`. | Storybook person-card hover, click and translation examples. |
 | `People` | Render compact avatar groups from direct data, explicit user IDs, group membership, or directory defaults. | Storybook examples for avatar layouts, group lookups, direct data, and overflow behavior. |
 | `PeoplePicker` | Search, select, exclude, and manage people using Fluent UI `TagPicker`. | Storybook examples for default selections, exclusions, limits, and controlled selection. |
 | `usePersonData` | Resolve person data for custom UI. | Use when the built-in `Person` layout is not enough. |
