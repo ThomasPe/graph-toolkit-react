@@ -154,14 +154,38 @@ Return the token expiry from your exchange endpoint as `expiresAt` (an ISO date 
 
 After `provider.logout()`, `getAccessToken()` is rejected until `provider.login()` is called again, so data that was still loading cannot sign the user back in.
 
+The person card opens its chat, call and email links in a new window, which also works inside a Teams tab. Browser-hosted apps can set `personCardLinkTarget="_self"` to open the email and phone links in the current frame; the chat link always opens in a new window. Pass `onPersonCardAction` to handle an action yourself, for example to open the chat through TeamsJS, and `personCardStrings` to translate the card:
+
+```tsx
+import { chat } from '@microsoft/teams-js';
+
+<Person
+  userId="USER_ID"
+  personCardInteraction="hover"
+  personCardStrings={{
+    chat: 'Chatten',
+    call: 'Anrufen',
+    email: 'E-Mail schreiben',
+    officeLocation: location => `Büro: ${location}`,
+    showDetails: displayName => `Details zu ${displayName} anzeigen`,
+  }}
+  onPersonCardAction={(event, { action, value, person }) => {
+    if (action === 'chat' && chat.isSupported()) {
+      event.preventDefault();
+      void chat.openChat({ user: person.userPrincipalName ?? value });
+    }
+  }}
+/>
+```
+
 ## Components
 
 The README keeps component examples intentionally short so it stays useful as new components are added. Explore live examples, props, and behavior in [Storybook](https://thomaspe.github.io/graph-toolkit-react/).
 
 | Component or hook | Purpose | Where to start |
 | --- | --- | --- |
-| `Person` | Render a Microsoft Graph user with Fluent UI `Persona`, profile photo, presence, and configurable text lines. Set `personCardInteraction` to `"hover"` or `"click"` to reveal a contact details card. | Storybook examples for profile views, line rendering, direct data, and presence. |
-| `PersonCard` | Standalone contact details card with profile fields and quick actions (email, Teams chat, call). Rendered automatically by `Person` when `personCardInteraction` is enabled, or used directly with resolved `PersonDetails`. | Storybook person-card hover and click examples. |
+| `Person` | Render a Microsoft Graph user with Fluent UI `Persona`, profile photo, presence, and configurable text lines. Set `personCardInteraction` to `"hover"` or `"click"` to reveal a contact details card, `personCardStrings` to translate it, `personCardLinkTarget` to choose where its email and phone links open, and `onPersonCardAction` to handle its contact actions. | Storybook examples for profile views, line rendering, direct data, and presence. |
+| `PersonCard` | Standalone contact details card with profile fields and quick actions (email, Teams chat, call). Rendered automatically by `Person` when `personCardInteraction` is enabled, or used directly with resolved `PersonDetails`. Accepts `strings`, `linkTarget` and `onAction`. | Storybook person-card hover, click and translation examples. |
 | `People` | Render compact avatar groups from direct data, explicit user IDs, group membership, or directory defaults. | Storybook examples for avatar layouts, group lookups, direct data, and overflow behavior. |
 | `PeoplePicker` | Search, select, exclude, and manage people using Fluent UI `TagPicker`. | Storybook examples for default selections, exclusions, limits, and controlled selection. |
 | `usePersonData` | Resolve person data for custom UI. | Use when the built-in `Person` layout is not enough. |
@@ -183,9 +207,9 @@ Request the smallest set of Microsoft Graph delegated scopes needed by the featu
 | `People` default directory list | `User.ReadBasic.All` | Used when no explicit people source is provided. |
 | `People` group members via `groupId` | `GroupMember.Read.All` | Required only for direct group membership lookup. |
 | `PeoplePicker` focus suggestions | `User.ReadBasic.All` | Uses the initial `/users` directory list shown before typing. |
-| Presence | `Presence.Read` | UI still renders without presence if unavailable. |
+| Presence | `Presence.Read` for `userId="me"`, otherwise `Presence.Read.All` | UI still renders without presence if unavailable. |
 | Profile photo | `User.Read` | Falls back to initials if no photo is available. |
-| `Person` card details (`personCardInteraction`) | `User.Read` for `userId="me"`, otherwise `User.ReadBasic.All` | Surfaces extra profile fields (`jobTitle`, `department`, `officeLocation`, `mobilePhone`, `businessPhones`). Add `Presence.Read` for the card's presence badge. |
+| `Person` card details (`personCardInteraction`) | `User.Read` for `userId="me"`, otherwise `User.Read.All` | Surfaces extra profile fields (`jobTitle`, `department`, `officeLocation`, `mobilePhone`, `businessPhones`). `User.Read.All` requires admin consent. `User.ReadBasic.All` covers only the name, email address, user principal name and photo of other people, so their card is limited to these. Add the presence scope above for the card's presence badge. |
 
 ## Examples and Documentation
 

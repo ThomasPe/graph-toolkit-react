@@ -99,6 +99,22 @@ Story organization follows Fluent Persona docs, while Graph-specific stories foc
         defaultValue: { summary: 'none' },
       },
     },
+    personCardStrings: {
+      control: false,
+      description: 'Translated texts for the details card. Entries that are left out stay in English.',
+    },
+    personCardLinkTarget: {
+      control: 'radio',
+      options: ['_blank', '_self'],
+      description: 'Where the email and phone links of the details card open. The Teams chat link always opens in a new window.',
+      table: {
+        defaultValue: { summary: '_blank' },
+      },
+    },
+    onPersonCardAction: {
+      control: false,
+      description: 'Called when users select chat, call or email on the details card. Call `event.preventDefault()` to handle the action yourself instead of opening its link.',
+    },
     presenceOnly: {
       control: 'boolean',
       description: 'Render PresenceBadge only instead of avatar',
@@ -372,5 +388,24 @@ export const GraphPersonCardClick: Story = {
     view: 'twolines',
     showPresence: true,
     personCardInteraction: 'click',
+  },
+};
+
+export const GraphPersonCardCustomized: Story = {
+  name: 'Graph: Person Card Translated with Custom Actions',
+  args: {
+    userId: 'test-user',
+    view: 'twolines',
+    showPresence: true,
+    personCardInteraction: 'hover',
+    personCardStrings: {
+      chat: 'Chatten',
+      call: 'Anrufen',
+      email: 'E-Mail schreiben',
+      officeLocation: location => `Büro: ${location}`,
+      showDetails: displayName => `Details zu ${displayName} anzeigen`,
+    },
+    // Keeps the links from opening; an app would start the chat or call here
+    onPersonCardAction: fn(event => event.preventDefault()),
   },
 };

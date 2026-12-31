@@ -151,8 +151,9 @@ Person data is cached in IndexedDB per signed-in account and cleared on sign-out
 | Other user profile (`userId="{id/upn}"`) | `User.ReadBasic.All` | May require admin consent |
 | People default suggestions | `User.ReadBasic.All` | Used for the initial `/users` directory list when no explicit people source is provided |
 | PeoplePicker focus suggestions | `User.ReadBasic.All` | Uses the initial `/users` directory list shown before typing |
-| Presence (`showPresence`) | `Presence.Read` | UI still renders without presence |
+| Presence (`showPresence`) | `Presence.Read` for `me`, otherwise `Presence.Read.All` | UI still renders without presence |
 | Profile photo (`fetchImage`) | `User.Read` | Falls back to initials if unavailable |
+| Person card details (`personCardInteraction`) | `User.Read` for `me`, otherwise `User.Read.All` | `User.Read.All` requires admin consent; with `User.ReadBasic.All` the card of other people is limited to name, email address and photo |
 
 ## Common Failures and Fixes
 
@@ -160,7 +161,7 @@ Person data is cached in IndexedDB per signed-in account and cleared on sign-out
 | --- | --- | --- |
 | Redirect URI mismatch / `AADSTS50011` | App registration redirect URI does not match dev URL | Add exact SPA redirect URI used by local dev server |
 | Person stays loading | Provider not initialized / login not completed | Ensure `await provider.initialize()` (MSAL) or `await provider.login()` (Teams/custom) before rendering |
-| Presence missing | `Presence.Read` not granted | Add and consent to `Presence.Read`; keep graceful fallback |
+| Presence missing | Presence scope not granted | Add and consent to `Presence.Read` (`Presence.Read.All` for other people); keep graceful fallback |
 | Page reloads for sign-in while the user is working | Silent token renewal failed and `MsalBrowserProvider` started an interactive redirect | Pass `onInteractionRequired` as the third constructor argument to save state first, or return `false` to stay on the page (it is then not asked again for those scopes until `provider.login()` is called) |
 | Teams app exchanges a new Graph token every few minutes | The exchange returns no `expiresAt` and the token is not a JWT | Return `expiresAt` (ISO string, or epoch seconds/milliseconds) from the exchange endpoint |
 | `The provider is signed out. Call login() before requesting a Graph token.` | `TeamsHostedProvider.getAccessToken()` was called after `logout()` | Call `await provider.login()` to sign in again before requesting tokens |
