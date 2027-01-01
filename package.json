@@ -74,7 +74,7 @@
     "@azure/msal-browser": "^5.15.0",
     "@changesets/cli": "^3.2.0",
     "@fluentui/react-components": "^9.74.3",
-    "@storybook/addon-a11y": "^10.4.6",
+    "@storybook/addon-a11y": "^11.1.2",
     "@storybook/addon-docs": "^10.4.6",
     "@storybook/addon-links": "^10.4.6",
     "@storybook/react-vite": "^10.4.6",
